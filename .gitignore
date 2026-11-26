@@ -1,0 +1,9 @@
+# 只发布成品目录
+local/
+site/pages/
+_*.png
+_*.mjs
+_*.log
+_*.webp
+__pycache__/
+*.pyc

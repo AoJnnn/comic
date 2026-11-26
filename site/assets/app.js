@@ -1,0 +1,835 @@
+/* 漫画书架 + 阅读器
+   加密格式由 pack-comics.py 生成：
+   pack  = "CMCP" | ver(1) | salt(16) | iv(12) | count(4BE) | offsets((count+1)×4BE) | 每页 [nonce12 | AES-GCM 密文]
+   索引  = { v, iter, chunks: [base64...] }，拼接解码后 = salt(16) | nonce(12) | AES-GCM(书目 JSON)
+   口令只在本机内存里派生密钥（PBKDF2-SHA256），不上传。 */
+
+(() => {
+  'use strict';
+
+  const ITER_FALLBACK = 150000;
+  const KEY_STORE = 'comic.key.v1';
+  const MEM_STORE = 'comic.mem.v1';
+  const REMEMBER_DAYS = 30;
+
+  const state = {
+    key: null,
+    books: [],
+    total: [],
+    rendered: 0,
+    order: 'added',
+    q: '',
+    route: { name: 'gate' },
+    pageCache: new Map(),
+    reading: null,
+    mode: recallValue('comic.mode.v1', 'scroll') === 'single' ? 'single' : 'scroll',
+    width: 'fit',
+  };
+
+  const el = {
+    header: document.getElementById('site-header'),
+    nav: document.getElementById('site-nav'),
+    lock: document.getElementById('lock-button'),
+    footer: document.getElementById('site-footer'),
+    gate: document.getElementById('gate'),
+    gateForm: document.getElementById('gate-form'),
+    gatePass: document.getElementById('gate-pass'),
+    gateRemember: document.getElementById('gate-remember'),
+    gateStatus: document.getElementById('gate-status'),
+    shelf: document.getElementById('shelf'),
+    shelfLead: document.getElementById('shelf-lead'),
+    shelfQ: document.getElementById('shelf-q'),
+    shelfGrid: document.getElementById('shelf-grid'),
+    shelfCount: document.getElementById('shelf-count'),
+    shelfProgress: document.getElementById('shelf-progress'),
+    shelfSentinel: document.getElementById('shelf-sentinel'),
+    reader: document.getElementById('reader'),
+    readerBack: document.getElementById('reader-back'),
+    readerBook: document.getElementById('reader-book'),
+    readerPage: document.getElementById('reader-page'),
+    readerNext: document.getElementById('reader-next'),
+    readerStage: document.getElementById('reader-stage'),
+  };
+
+  const esc = (value) =>
+    String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+
+  const fmt = (value) => Number(value || 0).toLocaleString('zh-CN');
+
+  const b64 = (text) => Uint8Array.from(atob(text), (ch) => ch.charCodeAt(0));
+
+  const bufToB64 = (buf) => {
+    const bytes = new Uint8Array(buf);
+    let out = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(out);
+  };
+
+  const b64ToBuf = (text) => b64(text).buffer;
+
+  const subtle = window.crypto && window.crypto.subtle;
+  const hasWebCrypto = !!(subtle && window.crypto.subtle.deriveKey);
+
+  /* ---------- 记忆的口令（30 天，可只在本标签页） ---------- */
+
+  function storage(kind) {
+    try {
+      return kind === 'session' ? window.sessionStorage : window.localStorage;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function rememberPass(pass) {
+    const local = storage('local');
+    const session = storage('session');
+    if (!local || !session) return;
+    const until = Date.now() + REMEMBER_DAYS * 864e5;
+    if (el.gateRemember.checked) {
+      local.setItem(KEY_STORE, JSON.stringify({ pass, until }));
+      session.removeItem(MEM_STORE);
+    } else {
+      session.setItem(MEM_STORE, pass);
+      local.removeItem(KEY_STORE);
+    }
+  }
+
+  function savedPass() {
+    const session = storage('session');
+    if (session && session.getItem(MEM_STORE)) return session.getItem(MEM_STORE);
+    const local = storage('local');
+    if (!local) return '';
+    try {
+      const raw = JSON.parse(local.getItem(KEY_STORE) || 'null');
+      if (raw && raw.pass && raw.until > Date.now()) return raw.pass;
+      if (raw) local.removeItem(KEY_STORE);
+    } catch (error) {
+      local.removeItem(KEY_STORE);
+    }
+    return '';
+  }
+
+  function forgetPass() {
+    ['local', 'session'].forEach((kind) => {
+      const store = storage(kind);
+      if (!store) return;
+      store.removeItem(KEY_STORE);
+      store.removeItem(MEM_STORE);
+    });
+  }
+
+  // 阅读器偏好（翻页方式、画面宽度）记在本机
+  function persistValue(key, value) {
+    const store = storage('local');
+    if (!store) return;
+    try {
+      store.setItem(key, String(value));
+    } catch (error) {
+      /* 无痕模式写不进去就算了 */
+    }
+  }
+
+  function recallValue(key, fallback) {
+    const store = storage('local');
+    if (!store) return fallback;
+    try {
+      return store.getItem(key) || fallback;
+    } catch (error) {
+      return fallback;
+    }
+  }
+
+  /* ---------- 密钥派生 ---------- */
+
+  // 与 pack-comics.py 的 derive() 完全一致：
+  //   密钥字节 = PBKDF2-SHA256(口令 + "|" + material, salt, iter, 32)
+  //   material = "book:" + slug 或 "index"
+  async function deriveKey(materialText, salt, pass) {
+    if (!hasWebCrypto) throw new Error('浏览器不支持 WebCrypto，请用新版 Chrome / Edge / Safari 打开');
+    const material = await subtle.importKey(
+      'raw',
+      new TextEncoder().encode(pass + '|' + materialText),
+      'PBKDF2',
+      false,
+      ['deriveKey']
+    );
+    return subtle.deriveKey(
+      { name: 'PBKDF2', salt, iterations: state.iterations || ITER_FALLBACK, hash: 'SHA-256' },
+      material,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['decrypt']
+    );
+  }
+
+  /* ---------- 索引 ---------- */
+
+  async function loadIndexDoc() {
+    if (window.__COMIC_INDEX__) return window.__COMIC_INDEX__;
+    const here = location.pathname.replace(/[^/]*$/, '');
+    const paths = [`${here}packs/index.enc.json.txt`, 'packs/index.enc.json.txt'];
+    let lastError = new Error('没有找到索引文件');
+    for (const path of paths) {
+      try {
+        const response = await fetch(path, { cache: 'no-cache' });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        return await response.json();
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError;
+  }
+
+  async function unlockWith(pass) {
+    const doc = await loadIndexDoc();
+    state.iterations = doc.iter || ITER_FALLBACK;
+    const blob = b64((doc.chunks || []).join(''));
+    const salt = blob.slice(0, 16);
+    const nonce = blob.slice(16, 28);
+
+    const key = await deriveKey('index', salt, pass);
+    let payload;
+    try {
+      payload = await subtle.decrypt({ name: 'AES-GCM', iv: nonce }, key, blob.slice(28));
+    } catch (error) {
+      throw new Error('口令不对，或者数据没有完整下载');
+    }
+    const parsed = JSON.parse(new TextDecoder().decode(payload));
+    return { doc, pass, key, data: parsed };
+  }
+
+  /* ---------- pack 解析（只解 header） ---------- */
+
+  function parsePackHeader(buffer) {
+    const view = new DataView(buffer);
+    const magic = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
+    if (magic !== 'CMCP') throw new Error('不是有效的漫画包');
+    const version = view.getUint8(4);
+    const salt = new Uint8Array(buffer.slice(5, 21));
+    const iv = new Uint8Array(buffer.slice(21, 33));
+    const count = view.getUint32(33);
+    const offsets = [];
+    for (let i = 0; i <= count; i += 1) offsets.push(view.getUint32(37 + i * 4));
+    const bodyStart = 37 + (count + 1) * 4;
+    return { version, salt, iv, count, offsets, bodyStart, buffer };
+  }
+
+  function pageBase(slug) {
+    const here = location.pathname.replace(/[^/]*$/, '');
+    return `${here}packs/${encodeURIComponent(slug)}.pack`;
+  }
+
+  /* 每次只解需要的几页：先取响应头里的 Content-Range 确定包大小，
+     再用 Range 只下「明文头部 + 目标页那一段」，一本 11 MB 的包只看一页也只要几 KB。 */
+  async function loadPageRange(slug, index) {
+    const url = pageBase(slug);
+    const response = await fetch(url, { method: 'GET', headers: { Range: 'bytes=0-8191' }, cache: 'force-cache' });
+    if (!response.ok && response.status !== 206) throw new Error('HTTP ' + response.status);
+
+    const range = response.headers.get('Content-Range');
+    const total = range ? Number(range.split('/')[1]) : 0;
+    let head = new Uint8Array(await response.arrayBuffer());
+    if (!total) head = new Uint8Array(await (await fetch(url, { cache: 'force-cache' })).arrayBuffer());
+
+    const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
+    const count = view.getUint32(33);
+    const bodyStart = 37 + (count + 1) * 4;
+    if (head.byteLength < bodyStart) {
+      const full = new Uint8Array(await (await fetch(url, { cache: 'force-cache' })).arrayBuffer());
+      head = full;
+    }
+    const headView = new DataView(head.buffer, head.byteOffset, head.byteLength);
+    const start = bodyStart + headView.getUint32(37 + index * 4);
+    const end = bodyStart + headView.getUint32(37 + (index + 1) * 4);
+
+    let chunk;
+    if (head.byteLength >= end) {
+      chunk = head.slice(start, end);
+    } else {
+      const part = await fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` }, cache: 'force-cache' });
+      if (!part.ok && part.status !== 206) throw new Error('HTTP ' + part.status);
+      chunk = new Uint8Array(await part.arrayBuffer());
+    }
+
+    const salt = head.slice(5, 21);
+    const key = await deriveKey('book:' + slug, salt, state.pass);
+    const nonce = chunk.slice(0, 12);
+    const plain = await subtle.decrypt({ name: 'AES-GCM', iv: nonce }, key, chunk.slice(12));
+    return { plain, total };
+  }
+
+  async function fetchPage(book, index) {
+    const cacheKey = book.slug + ':' + index;
+    if (state.pageCache.has(cacheKey)) return state.pageCache.get(cacheKey);
+    const { plain } = await loadPageRange(book.slug, index);
+    state.pageCache.set(cacheKey, plain);
+    return plain;
+  }
+
+  /* ---------- 路由 ---------- */
+
+  function parseRoute() {
+    const raw = location.hash.replace(/^#\/?/, '');
+    if (raw.startsWith('read/')) return { name: 'reader', slug: decodeURIComponent(raw.slice(5)) };
+    if (raw === 'shelf') return { name: 'shelf' };
+    return { name: 'gate' };
+  }
+
+  function buildNav() {
+    el.nav.innerHTML = '';
+  }
+
+  function setActiveNav(name) {
+    el.nav.querySelectorAll('[data-nav]').forEach((link) => {
+      link.classList.toggle('active', link.dataset.nav === name);
+    });
+  }
+
+  function route() {
+    state.route = parseRoute();
+    const unlocked = !!state.pass;
+
+    el.gate.hidden = state.route.name !== 'gate';
+    el.shelf.hidden = state.route.name !== 'shelf' || !unlocked;
+    el.reader.hidden = state.route.name !== 'reader' || !unlocked;
+
+    if (!unlocked) {
+      document.body.classList.remove('is-reading');
+      el.header.hidden = true;
+      el.footer.hidden = true;
+      state.route = { name: 'gate' };
+      el.gate.hidden = false;
+      el.shelf.hidden = true;
+      el.reader.hidden = true;
+      if (el.gatePass) setTimeout(() => el.gatePass.focus(), 60);
+      return;
+    }
+
+    if (state.route.name === 'shelf' || state.route.name === 'gate') {
+      document.body.classList.remove('is-reading');
+      el.header.hidden = false;
+      el.footer.hidden = false;
+      setActiveNav('shelf');
+      el.shelf.hidden = false;
+      el.reader.hidden = true;
+      el.gate.hidden = true;
+      el.shelfLead.textContent = `共 ${fmt(state.books.length)} 本，${fmt(
+        state.books.reduce((sum, book) => sum + (book.pages || 0), 0)
+      )} 页。静态页面是公开的，图片内容在本地解密后才显示。`;
+      renderShelf();
+    } else {
+      // 阅读页：整屏显示，隐藏站点导航和页脚
+      setActiveNav('');
+      state.reading = null;
+      el.header.hidden = true;
+      el.footer.hidden = true;
+      document.body.classList.add('is-reading');
+      openReader(state.route.slug);
+    }
+  }
+
+  /* ---------- 书架 ---------- */
+
+  function sortBooks(books) {
+    const list = books.slice();
+    const byTitle = (a, b) => String(a.title).localeCompare(String(b.title), 'zh-Hans-CN');
+    if (state.order === 'rating') {
+      list.sort((a, b) => (b.rating || 0) - (a.rating || 0) || byTitle(a, b));
+    } else if (state.order === 'pages') {
+      list.sort((a, b) => (b.pages || 0) - (a.pages || 0) || byTitle(a, b));
+    } else if (state.order === 'title') {
+      list.sort(byTitle);
+    } else {
+      list.sort((a, b) => String(b.added || '').localeCompare(String(a.added || '')) || byTitle(a, b));
+    }
+    return list;
+  }
+
+  function matchBooks() {
+    const query = state.q.trim().toLowerCase();
+    const list = state.books.filter((book) => {
+      if (!query) return true;
+      const hay = [book.title, book.circle, book.author, book.source, (book.tags || []).join(' '), book.note]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(query);
+    });
+    return sortBooks(list);
+  }
+
+  function starsHtml(rating) {
+    const value = Math.max(0, Math.min(10, Number(rating) || 0));
+    if (!value) return '<span class="stars is-empty">未评分</span>';
+    return `<span class="stars">${'★'.repeat(Math.round(value / 2))}${'☆'.repeat(5 - Math.round(value / 2))}</span>`;
+  }
+
+  function cardHtml(book) {
+    const sub = [book.circle, book.author && '作者 ' + book.author].filter(Boolean).join(' · ');
+    const tags = (book.tags || []).slice(0, 4).map((tag) => `<span>${esc(tag)}</span>`).join('');
+    return `<article class="book-card">
+      <a class="book-thumb" href="#/read/${encodeURIComponent(book.slug)}" data-slug="${esc(book.slug)}">
+        <span class="thumb-hint">解密封面…</span>
+      </a>
+      <h3 class="book-title"><a href="#/read/${encodeURIComponent(book.slug)}">${esc(book.title)}</a></h3>
+      ${sub ? `<p class="book-sub">${esc(sub)}</p>` : ''}
+      <div class="book-facts"><span>${fmt(book.pages)} 页</span><span>${starsHtml(book.rating)}</span></div>
+      ${tags ? `<div class="book-tags">${tags}</div>` : ''}
+    </article>`;
+  }
+
+  const PAGE_STEP = 12;
+
+  function renderNext() {
+    const total = state.total.length;
+    if (state.rendered >= total) {
+      updateShelfProgress();
+      return;
+    }
+    const end = Math.min(state.rendered + PAGE_STEP, total);
+    const html = state.total.slice(state.rendered, end).map(cardHtml).join('');
+    el.shelfGrid.insertAdjacentHTML('beforeend', html);
+    const batch = state.total.slice(state.rendered, end);
+    state.rendered = end;
+    setCovers(batch);
+    updateShelfProgress();
+  }
+
+  function updateShelfProgress() {
+    el.shelfProgress.hidden = state.total.length === 0;
+    el.shelfProgress.textContent =
+      state.rendered >= state.total.length
+        ? `已显示全部 ${fmt(state.total.length)} 本`
+        : `已显示 ${fmt(state.rendered)} / ${fmt(state.total.length)} 本，继续下滑自动加载`;
+  }
+
+  function renderShelf() {
+    state.total = matchBooks();
+    state.rendered = 0;
+    el.shelfGrid.innerHTML = '';
+    el.shelfCount.innerHTML = `共 <b>${fmt(state.books.length)}</b> 本 · 当前 <b>${fmt(state.total.length)}</b> 本`;
+    if (!state.total.length) {
+      el.shelfGrid.innerHTML = '<p class="lib-empty">没有符合条件的书，换个关键词试试。</p>';
+      updateShelfProgress();
+      return;
+    }
+    renderNext();
+  }
+
+  function setCovers(books) {
+    const nodes = [...el.shelfGrid.querySelectorAll('.book-thumb')].filter((node) => !node.dataset.done);
+    books.forEach((book, index) => {
+      const node = nodes[index];
+      if (!node) return;
+      node.dataset.done = '1';
+      fetchPage(book, 0)
+        .then((buffer) => {
+          const url = URL.createObjectURL(new Blob([buffer], { type: 'image/webp' }));
+          const img = document.createElement('img');
+          img.alt = book.title;
+          img.loading = 'lazy';
+          img.decoding = 'async';
+          img.addEventListener('load', () => {
+            node.classList.add('is-ready');
+          });
+          img.src = url;
+          node.prepend(img);
+        })
+        .catch(() => {
+          node.classList.add('is-ready');
+        });
+    });
+  }
+
+  /* ---------- 阅读器 ---------- */
+
+  function findBook(slug) {
+    return state.books.find((book) => book.slug === slug) || null;
+  }
+
+  function readFromHash() {
+    const match = location.hash.match(/#\/read\/([^/?]+)(?:\?page=(\d+))?/);
+    return match ? Math.max(1, Number(match[2]) || 1) : 1;
+  }
+
+  function slugFromHash() {
+    const match = location.hash.match(/#\/read\/([^/?]+)/);
+    return match ? decodeURIComponent(match[1]) : '';
+  }
+
+  function setPageHash(slug, page) {
+    const next = `#/read/${encodeURIComponent(slug)}?page=${page}`;
+    if (location.hash !== next) history.replaceState(null, '', next);
+  }
+
+  function mode() {
+    return state.mode === 'single' ? 'single' : 'scroll';
+  }
+
+  function setMode(next, persist) {
+    state.mode = next === 'single' ? 'single' : 'scroll';
+    if (persist) persistValue('comic.mode.v1', state.mode);
+    document.querySelectorAll('.reader-mode [data-mode]').forEach((node) => {
+      node.classList.toggle('is-on', node.dataset.mode === state.mode);
+    });
+  }
+
+  function readerStageClass() {
+    // 连续模式页与页之间不留缝，宽窄档位只影响宽度
+    return `reader-stage is-${mode()} is-${state.width || 'fit'}`;
+  }
+
+  function pageNode(book, index) {
+    const img = document.createElement('img');
+    img.alt = `${book.title} 第 ${index + 1} 页`;
+    img.decoding = 'async';
+    img.loading = 'lazy';
+    img.dataset.index = String(index);
+    img.src = placeholderSvg(index + 1);
+    return img;
+  }
+
+  function placeholderSvg(number) {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1700"><rect width="100%" height="100%" fill="#ede9df"/><text x="600" y="850" font-family="Georgia,serif" font-size="54" fill="#b9b2a4" text-anchor="middle">第 ${number} 页 · 解密中…</text></svg>`;
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  }
+
+  async function fillPage(img, book, index) {
+    try {
+      const buffer = await fetchPage(book, index);
+      const url = URL.createObjectURL(new Blob([buffer], { type: 'image/webp' }));
+      img.dataset.url = url;
+      img.src = url;
+      img.classList.add('is-loaded');
+    } catch (error) {
+      img.classList.add('is-failed');
+      img.alt = `${book.title} 第 ${index + 1} 页解密失败：${error.message}`;
+    }
+  }
+
+  function clearStage() {
+    el.readerStage.querySelectorAll('img[data-url]').forEach((img) => URL.revokeObjectURL(img.dataset.url));
+    el.readerStage.innerHTML = '';
+  }
+
+  /* 连续模式：先把所有页的占位图铺好（保持排版不跳），再按需解密
+     已滚过的页保留在 DOM 里，滑动时不会白屏 */
+  let scrollObserver = null;
+
+  async function openScrollReader(book, startPage) {
+    clearStage();
+    el.readerStage.className = readerStageClass();
+    el.readerNext.hidden = true;
+    el.readerPage.textContent = `${startPage} / ${book.pages}`;
+
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < book.pages; i += 1) frag.appendChild(pageNode(book, i));
+    el.readerStage.appendChild(frag);
+
+    const images = [...el.readerStage.querySelectorAll('img')];
+    const queue = [];
+    let pumping = false;
+
+    const pump = async () => {
+      if (pumping) return;
+      pumping = true;
+      while (queue.length) {
+        const index = queue.shift();
+        const img = images[index];
+        if (!img || img.classList.contains('is-loaded')) continue;
+        await fillPage(img, book, index);
+      }
+      pumping = false;
+    };
+
+    const request = (index) => {
+      if (index < 0 || index >= images.length) return;
+      const img = images[index];
+      if (!img || img.classList.contains('is-loaded') || queue.includes(index)) return;
+      queue.push(index);
+      pump();
+    };
+
+    if (scrollObserver) scrollObserver.disconnect();
+    if ('IntersectionObserver' in window) {
+      scrollObserver = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (!entry.isIntersecting) return;
+            const index = Number(entry.target.dataset.index);
+            request(index);
+            request(index + 1);
+            request(index + 2);
+          });
+        },
+        { root: el.readerStage, rootMargin: '1400px 0px' }
+      );
+      images.forEach((img) => scrollObserver.observe(img));
+    }
+
+    state.reading = {
+      book,
+      page: startPage,
+      images,
+      jump: (page) => {
+        const target = images[Math.min(Math.max(page, 1), book.pages) - 1];
+        if (target) el.readerStage.scrollTop = target.offsetTop - el.readerStage.offsetTop;
+        state.reading.page = page;
+        setPageHash(book.slug, page);
+      },
+      request,
+    };
+
+    request(startPage - 1);
+    request(startPage);
+    request(startPage - 2);
+
+    requestAnimationFrame(() => {
+      const target = images[startPage - 1];
+      if (target && startPage > 1) el.readerStage.scrollTop = target.offsetTop - el.readerStage.offsetTop;
+      else el.readerStage.scrollTop = 0;
+    });
+
+    if (!state.scrollBound) {
+      state.scrollBound = true;
+      let ticking = false;
+      el.readerStage.addEventListener('scroll', () => {
+        if (ticking || mode() !== 'scroll' || !state.reading || !state.reading.images) return;
+        ticking = true;
+        requestAnimationFrame(() => {
+          ticking = false;
+          const reading = state.reading;
+          if (!reading || !reading.images) return;
+          const viewport = el.readerStage.getBoundingClientRect().top + el.readerStage.clientHeight / 3;
+          let current = 1;
+          for (const img of reading.images) {
+            const box = img.getBoundingClientRect();
+            if (box.top <= viewport) current = Number(img.dataset.index) + 1;
+            else break;
+          }
+          if (current !== reading.page) {
+            reading.page = current;
+            setPageHash(reading.book.slug, current);
+            el.readerPage.textContent = `${current} / ${reading.book.pages}`;
+          }
+        });
+      });
+    }
+    window.scrollTo({ top: 0 });
+  }
+
+  /* 单页模式：整屏一张图，左右滑动/键盘/按钮翻页 */
+  async function openSingleReader(book, page) {
+    clearStage();
+    if (scrollObserver) {
+      scrollObserver.disconnect();
+      scrollObserver = null;
+    }
+    el.readerStage.className = readerStageClass();
+    el.readerNext.hidden = false;
+    el.readerNext.disabled = page >= book.pages;
+    el.readerPage.textContent = `${page} / ${book.pages}`;
+    state.reading = { book, page };
+
+    const img = pageNode(book, page - 1);
+    img.loading = 'eager';
+    img.addEventListener('click', () => step(1));
+    el.readerStage.appendChild(img);
+
+    try {
+      const buffer = await fetchPage(book, page - 1);
+      const url = URL.createObjectURL(new Blob([buffer], { type: 'image/webp' }));
+      img.dataset.url = url;
+      img.src = url;
+      img.classList.add('is-loaded');
+      prepareNext(book, page);
+    } catch (error) {
+      el.readerStage.innerHTML = `<p class="reader-missing">这一页没能解密（${esc(error.message)}），刷新页面试试。</p>`;
+    }
+  }
+
+  async function openReader(slug) {
+    const book = findBook(slug);
+    state.route = { name: 'reader', slug };
+    el.reader.hidden = false;
+    el.shelf.hidden = true;
+    el.gate.hidden = true;
+    el.readerBook.textContent = book ? book.title : slug;
+    el.readerPage.textContent = '';
+
+    if (!book) {
+      el.readerStage.className = 'reader-stage is-single';
+      el.readerStage.innerHTML = '<p class="reader-missing">这一本不在书架里，可能已经删掉了。</p>';
+      return;
+    }
+
+    const page = Math.min(Math.max(readFromHash(), 1), book.pages);
+    if (mode() === 'scroll') await openScrollReader(book, page);
+    else await openSingleReader(book, page);
+  }
+
+  function prepareNext(book, page) {
+    if (page >= book.pages) return;
+    fetchPage(book, page).catch(() => null);
+  }
+
+  async function step(delta) {
+    const reading = state.reading;
+    if (!reading) return;
+    const next = reading.page + delta;
+    if (next < 1 || next > reading.book.pages) return;
+    if (mode() === 'scroll' && reading.jump) {
+      reading.jump(next);
+      el.readerPage.textContent = `${next} / ${reading.book.pages}`;
+      return;
+    }
+    setPageHash(reading.book.slug, next);
+    await openReader(reading.book.slug);
+  }
+
+  /* ---------- 事件 ---------- */
+
+  function bind() {
+    el.gateForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const pass = el.gatePass.value;
+      if (!pass) {
+        el.gateStatus.textContent = '请输入口令';
+        return;
+      }
+      el.gateStatus.classList.remove('is-ok');
+      el.gateStatus.textContent = '正在解密索引…';
+      const submit = el.gateForm.querySelector('button[type="submit"]');
+      submit.disabled = true;
+      try {
+        const result = await unlockWith(pass);
+        rememberPass(pass);
+        state.pass = pass;
+        state.books = (result.data.books || []).slice();
+        el.gatePass.value = '';
+        el.gateStatus.classList.add('is-ok');
+        el.gateStatus.textContent = '解锁成功';
+        buildNav();
+        if (location.hash === '' || location.hash === '#/' || location.hash === '#') location.hash = '#/shelf';
+        else route();
+      } catch (error) {
+        el.gateStatus.textContent = error.message || '解锁失败';
+        el.gatePass.select();
+      } finally {
+        submit.disabled = false;
+      }
+    });
+
+    el.lock.addEventListener('click', () => {
+      forgetPass();
+      state.pass = '';
+      state.books = [];
+      state.pageCache.clear();
+      el.gateStatus.textContent = '已锁定，并清除了这台设备上记住的口令。';
+      el.gateStatus.classList.remove('is-ok');
+      location.hash = '#/';
+    });
+
+    el.shelfQ.addEventListener('input', () => {
+      state.q = el.shelfQ.value;
+      renderShelf();
+    });
+
+    document.querySelector('.lib-sorts').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-order]');
+      if (!button) return;
+      state.order = button.dataset.order;
+      document.querySelectorAll('.lib-sorts [data-order]').forEach((node) => {
+        node.classList.toggle('is-on', node.dataset.order === state.order);
+      });
+      renderShelf();
+    });
+
+    if ('IntersectionObserver' in window) {
+      new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) renderNext();
+        },
+        { rootMargin: '600px 0px' }
+      ).observe(el.shelfSentinel);
+    }
+
+    el.readerNext.addEventListener('click', () => step(1));
+
+    document.querySelector('.reader-mode').addEventListener('click', async (event) => {
+      const button = event.target.closest('[data-mode]');
+      if (!button || button.dataset.mode === mode()) return;
+      setMode(button.dataset.mode, true);
+      if (state.route.name !== 'reader') return;
+      const page = state.reading ? state.reading.page : readFromHash();
+      state.reading = null;
+      await openReader(slugFromHash());
+      if (mode() === 'scroll' && state.reading && state.reading.jump && page > 1) state.reading.jump(page);
+    });
+
+    document.addEventListener('keydown', (event) => {
+      if (state.route.name !== 'reader') return;
+      if (event.target && /input|textarea/i.test(event.target.tagName)) return;
+      if (event.key === 'ArrowRight' && mode() === 'single') {
+        event.preventDefault();
+        step(1);
+      } else if (event.key === 'ArrowLeft' && mode() === 'single') {
+        event.preventDefault();
+        step(-1);
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        el.readerStage.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    });
+
+    // 单页模式下的左右滑动翻页
+    let touchX = null;
+    let touchY = null;
+    el.readerStage.addEventListener('touchstart', (event) => {
+      if (mode() !== 'single' || event.touches.length !== 1) return;
+      touchX = event.touches[0].clientX;
+      touchY = event.touches[0].clientY;
+    }, { passive: true });
+    el.readerStage.addEventListener('touchend', (event) => {
+      if (touchX === null || mode() !== 'single') return;
+      const dx = event.changedTouches[0].clientX - touchX;
+      const dy = event.changedTouches[0].clientY - touchY;
+      touchX = null;
+      touchY = null;
+      if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy)) return;
+      step(dx < 0 ? 1 : -1);
+    }, { passive: true });
+
+    window.addEventListener('hashchange', route);
+  }
+
+  function syncReaderControls() {
+    document.querySelectorAll('.reader-mode [data-mode]').forEach((node) => {
+      node.classList.toggle('is-on', node.dataset.mode === mode());
+    });
+  }
+
+  async function boot() {
+    bind();
+    buildNav();
+    syncReaderControls();
+    const pass = savedPass();
+    if (!pass) {
+      route();
+      return;
+    }
+    el.gateStatus.textContent = '正在用记住的口令解锁…';
+    try {
+      const result = await unlockWith(pass);
+      state.pass = pass;
+      state.books = (result.data.books || []).slice();
+      route();
+    } catch (error) {
+      forgetPass();
+      el.gateStatus.textContent = '记住的口令失效了，请重新输入。';
+      route();
+    }
+  }
+
+  boot();
+})();
