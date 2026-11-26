@@ -494,14 +494,35 @@
     return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   }
 
+  function markLoaded(img) {
+    img.classList.add('is-loaded');
+  }
+
+  // 等浏览器真的把这张图解码出来，再撤掉占位文字；直接标 is-loaded 会让占位一直挂着
+  function showPage(img, url) {
+    img.dataset.url = url;
+    return new Promise((resolve) => {
+      const done = () => {
+        img.removeEventListener('load', done);
+        img.removeEventListener('error', done);
+        markLoaded(img);
+        resolve();
+      };
+      img.addEventListener('load', done);
+      img.addEventListener('error', done);
+      img.src = url;
+      // 已经在缓存里、load 事件可能不触发时兜底
+      if (img.complete && img.naturalWidth) done();
+    });
+  }
+
   async function fillPage(img, book, index) {
     try {
       const buffer = await fetchPage(book, index);
       const url = URL.createObjectURL(new Blob([buffer], { type: 'image/webp' }));
-      img.dataset.url = url;
-      img.src = url;
-      img.classList.add('is-loaded');
+      await showPage(img, url);
     } catch (error) {
+      markLoaded(img);
       img.classList.add('is-failed');
       img.alt = `${book.title} 第 ${index + 1} 页解密失败：${error.message}`;
     }
@@ -639,9 +660,7 @@
     try {
       const buffer = await fetchPage(book, page - 1);
       const url = URL.createObjectURL(new Blob([buffer], { type: 'image/webp' }));
-      img.dataset.url = url;
-      img.src = url;
-      img.classList.add('is-loaded');
+      await showPage(img, url);
       prepareNext(book, page);
     } catch (error) {
       el.readerStage.innerHTML = `<p class="reader-missing">这一页没能解密（${esc(error.message)}），刷新页面试试。</p>`;
