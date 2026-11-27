@@ -47,6 +47,7 @@
     readerBack: document.getElementById('reader-back'),
     readerBook: document.getElementById('reader-book'),
     readerPage: document.getElementById('reader-page'),
+    readerPrev: document.getElementById('reader-prev'),
     readerNext: document.getElementById('reader-next'),
     readerStage: document.getElementById('reader-stage'),
   };
@@ -528,6 +529,7 @@
   async function openScrollReader(book, startPage) {
     clearStage();
     el.readerStage.className = readerStageClass();
+    el.readerPrev.hidden = true;
     el.readerNext.hidden = true;
     el.readerPage.textContent = `${startPage} / ${book.pages}`;
 
@@ -635,7 +637,9 @@
       scrollObserver = null;
     }
     el.readerStage.className = readerStageClass();
+    el.readerPrev.hidden = false;
     el.readerNext.hidden = false;
+    el.readerPrev.disabled = page <= 1;
     el.readerNext.disabled = page >= book.pages;
     el.readerPage.textContent = `${page} / ${book.pages}`;
     state.reading = { book, page };
@@ -793,6 +797,7 @@
       ).observe(el.shelfSentinel);
     }
 
+    el.readerPrev.addEventListener('click', () => step(-1));
     el.readerNext.addEventListener('click', () => step(1));
 
     document.querySelector('.reader-mode').addEventListener('click', async (event) => {

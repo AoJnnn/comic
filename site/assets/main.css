@@ -692,8 +692,8 @@ body.is-reading #app {
   }
 
   .reader-nav {
-    padding: 5px 8px;
-    font-size: 12px;
+    padding: 5px 6px;
+    font-size: 11px;
   }
 
   .reader-stage.is-single {

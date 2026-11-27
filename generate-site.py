@@ -108,6 +108,7 @@ HTML = r"""<!doctype html>
               <button class="reader-mode-btn is-on" type="button" data-mode="scroll">连续</button>
               <button class="reader-mode-btn" type="button" data-mode="single">单页</button>
             </div>
+            <button class="reader-nav" id="reader-prev" type="button" hidden>← 上一页</button>
             <button class="reader-nav" id="reader-next" type="button" hidden>下一页 →</button>
           </div>
           <div class="reader-stage is-fit" id="reader-stage"></div>
@@ -658,8 +659,8 @@ body.is-reading #app {
   }
 
   .reader-nav {
-    padding: 5px 8px;
-    font-size: 12px;
+    padding: 5px 6px;
+    font-size: 11px;
   }
 
   .reader-stage.is-single {
@@ -717,6 +718,7 @@ APP_JS = r"""/* 漫画书架 + 阅读器
     readerBack: document.getElementById('reader-back'),
     readerBook: document.getElementById('reader-book'),
     readerPage: document.getElementById('reader-page'),
+    readerPrev: document.getElementById('reader-prev'),
     readerNext: document.getElementById('reader-next'),
     readerStage: document.getElementById('reader-stage'),
   };
@@ -1198,6 +1200,7 @@ APP_JS = r"""/* 漫画书架 + 阅读器
   async function openScrollReader(book, startPage) {
     clearStage();
     el.readerStage.className = readerStageClass();
+    el.readerPrev.hidden = true;
     el.readerNext.hidden = true;
     el.readerPage.textContent = `${startPage} / ${book.pages}`;
 
@@ -1305,7 +1308,9 @@ APP_JS = r"""/* 漫画书架 + 阅读器
       scrollObserver = null;
     }
     el.readerStage.className = readerStageClass();
+    el.readerPrev.hidden = false;
     el.readerNext.hidden = false;
+    el.readerPrev.disabled = page <= 1;
     el.readerNext.disabled = page >= book.pages;
     el.readerPage.textContent = `${page} / ${book.pages}`;
     state.reading = { book, page };
@@ -1463,6 +1468,7 @@ APP_JS = r"""/* 漫画书架 + 阅读器
       ).observe(el.shelfSentinel);
     }
 
+    el.readerPrev.addEventListener('click', () => step(-1));
     el.readerNext.addEventListener('click', () => step(1));
 
     document.querySelector('.reader-mode').addEventListener('click', async (event) => {
