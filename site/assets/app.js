@@ -185,19 +185,58 @@
   async function unlockWith(pass) {
     const doc = await loadIndexDoc();
     state.iterations = doc.iter || ITER_FALLBACK;
-    const blob = b64((doc.chunks || []).join(''));
+    const joined = (doc.chunks || []).join('').trim();
+    if (joined.indexOf('-') >= 0 || joined.indexOf('_') >= 0) {
+      throw new Error('索引文件被改坏了（base64 里出现了 - 或 _），请重新跑 pack-comics.py');
+    }
+    const blob = b64(joined);
     const salt = blob.slice(0, 16);
     const nonce = blob.slice(16, 28);
+    // v2 索引末尾 32 字节是口令校验尾（PBKDF2(口令 + "|" + "index-check")），
+    // 不属于密文；不切掉的话 AES-GCM 会连 tag 一起校验，一定失败。
+    const version = doc.v || 1;
+    const sealed = version >= 2 ? blob.slice(28, blob.length - 32) : blob.slice(28);
+    if (version >= 2 && blob.length < 28 + 32) {
+      throw new Error('索引文件不完整，请刷新页面重试');
+    }
 
     const key = await deriveKey('index', salt, pass);
     let payload;
     try {
-      payload = await subtle.decrypt({ name: 'AES-GCM', iv: nonce }, key, blob.slice(28));
+      payload = await subtle.decrypt({ name: 'AES-GCM', iv: nonce }, key, sealed);
     } catch (error) {
+      if (version >= 2) {
+        const check = await deriveCheck(salt, pass);
+        if (!check) throw new Error('口令不对');
+      }
       throw new Error('口令不对，或者数据没有完整下载');
     }
     const parsed = JSON.parse(new TextDecoder().decode(payload));
     return { doc, pass, key, data: parsed };
+  }
+
+  // 只比口令校验尾：口令错就返回 false，用于区分「口令错」和「文件坏了」
+  async function deriveCheck(salt, pass) {
+    const material = await subtle.importKey(
+      'raw',
+      new TextEncoder().encode(pass + '|index-check'),
+      'PBKDF2',
+      false,
+      ['deriveBits']
+    );
+    const bits = await subtle.deriveBits(
+      { name: 'PBKDF2', salt, iterations: state.iterations || ITER_FALLBACK, hash: 'SHA-256' },
+      material,
+      256
+    );
+    const doc = await loadIndexDoc();
+    const joined = (doc.chunks || []).join('').trim();
+    const blob = b64(joined);
+    const tail = blob.slice(blob.length - 32);
+    const mine = new Uint8Array(bits);
+    let diff = 0;
+    for (let i = 0; i < 32; i += 1) diff |= mine[i] ^ tail[i];
+    return diff === 0;
   }
 
   /* ---------- pack 解析（只解 header） ---------- */
