@@ -236,9 +236,13 @@ PAGE = r"""<!doctype html>
   #status.ok { color: var(--blue); }
   #status.err { color: var(--red); }
   main { padding: 0 24px 80px; overflow-x: auto; }
-  table { border-collapse: collapse; width: 100%; min-width: 900px; }
+  #main > table { border-collapse: collapse; width: 100%; min-width: 940px; }
   th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
-  th { position: sticky; top: 116px; background: var(--paper); color: var(--muted); font-weight: normal; font-size: 12px; }
+  th {
+    position: sticky; top: var(--bar-h, 116px); z-index: 2;
+    background: var(--paper); color: var(--muted); font-weight: normal; font-size: 12px;
+    box-shadow: inset 0 -1px 0 var(--line);
+  }
   td input {
     width: 100%; padding: 5px 7px; border: 1px solid var(--line); background: #fffdf8;
     color: var(--ink); font: 13px/1.4 var(--sans);
@@ -249,7 +253,7 @@ PAGE = r"""<!doctype html>
   .slug { color: var(--muted); font-size: 12px; font-family: Consolas, monospace; white-space: nowrap; }
   .pages { color: var(--muted); font-size: 12px; white-space: nowrap; }
   #log {
-    margin: 12px 24px 0; padding: 10px 12px; max-height: 220px; overflow: auto;
+    margin: 10px 0 0; padding: 10px 12px; max-height: 200px; overflow: auto;
     background: #fffdf8; border: 1px solid var(--line); display: none;
     font: 12px/1.5 Consolas, monospace; white-space: pre-wrap;
   }
@@ -263,6 +267,7 @@ PAGE = r"""<!doctype html>
   #gate button { margin-top: 12px; }
   #main { display: none; }
   #main.show { display: block; }
+  td.num { color: var(--muted); font-size: 12px; text-align: right; padding-right: 4px; }
   .cover-cell { width: 52px; padding: 4px; }
   .cover-cell img {
     display: block; width: 44px; height: 62px; object-fit: cover;
@@ -281,8 +286,8 @@ PAGE = r"""<!doctype html>
     <button id="reload">重新读取</button>
     <span id="status"></span>
   </div>
+  <div id="log"></div>
 </header>
-<div id="log"></div>
 <section id="gate">
   <p>输入口令（和书架同一个）后开始编辑。</p>
   <input id="gate-pass" type="password" autocomplete="current-password" placeholder="口令">
@@ -291,13 +296,27 @@ PAGE = r"""<!doctype html>
 </section>
 <main id="main">
   <table>
-    <thead id="head"></thead>
+    <thead id="head">
+      <tr><th class="w-num">#</th><th>书名</th><th>社团</th><th>作者</th><th class="w-cov">封面</th><th>TAGS</th><th class="w-num">评分</th><th>备注</th><th class="w-pages">slug · 页数</th></tr>
+    </thead>
     <tbody id="rows"></tbody>
   </table>
 </main>
 <script>
 const state = { books: [], original: new Map() };
 const $ = (id) => document.getElementById(id);
+
+// 顶栏是 sticky 的，表头得吸在顶栏下沿；顶栏高度随日志展开变化，所以用变量 + ResizeObserver 量。
+function syncStickyTop() {
+  const bar = document.querySelector('header');
+  if (bar) document.documentElement.style.setProperty('--bar-h', bar.offsetHeight + 'px');
+}
+window.addEventListener('load', syncStickyTop);
+window.addEventListener('resize', syncStickyTop);
+if (window.ResizeObserver) {
+  const bar = document.querySelector('header');
+  if (bar) new ResizeObserver(syncStickyTop).observe(bar);
+}
 
 function status(text, kind) {
   const node = $('status');
@@ -310,6 +329,8 @@ function tagText(value) {
 }
 
 function cells(book, index) {
+  // 行里绝不能出现 <thead>/<tr>：thead 是 script 里的字符串，如果出现在 <tbody> 里会被
+  // HTML 解析器"foster parent"挪到表格前面，页面上就会看到标题行跑到第一行上面。
   const make = (key, value, cls) => {
     const input = document.createElement('input');
     input.value = value;
@@ -321,7 +342,7 @@ function cells(book, index) {
   tr.dataset.slug = book.slug;
 
   const num = document.createElement('td');
-  num.className = 'slug';
+  num.className = 'num';
   num.textContent = String(index + 1);
   tr.appendChild(num);
 
@@ -399,9 +420,13 @@ async function load(pass) {
   state.books = data.books || [];
   state.saltB64 = data.salt;
   state.original = new Map();
-  $('head').innerHTML =
-    '<tr><th class="w-num">#</th><th>书名</th><th>社团</th><th>作者</th><th class="w-cov">封面</th>' +
-    '<th>标签（逗号分隔）</th><th class="w-num">评分</th><th>备注</th><th class="w-pages">slug · 页数</th></tr>';
+  // 表头在页面 HTML 里写死（不放进 <tbody>），这里只确认一次确实在位。
+  const head = $('head');
+  if (!head.querySelector('th')) {
+    head.innerHTML =
+      '<tr><th class="w-num">#</th><th>书名</th><th>社团</th><th>作者</th><th class="w-cov">封面</th>' +
+      '<th>标签（逗号分隔）</th><th class="w-num">评分</th><th>备注</th><th class="w-pages">slug · 页数</th></tr>';
+  }
   const body = $('rows');
   body.innerHTML = '';
   state.books.forEach((book, index) => {
@@ -444,6 +469,7 @@ async function sync() {
     const res = await fetch('/api/sync', { method: 'POST', headers: { 'X-Shelf-Pass': state.pass, 'X-Shelf-Salt': saltBase } });
     const data = await res.json();
     $('log').textContent = (data.log || []).join('\n');
+    syncStickyTop();
     status(data.ok ? '同步完成' : '同步失败，看下面的日志', data.ok ? 'ok' : 'err');
   } catch (error) {
     status('同步失败：' + error.message, 'err');

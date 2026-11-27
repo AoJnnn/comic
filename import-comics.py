@@ -449,7 +449,9 @@ def sync_tags() -> int:
                 if field == "tags":
                     fresh = [str(t).strip() for t in values[field] if str(t).strip()]
                 elif field == "rating":
-                    fresh = round(float(values[field]), 1)
+                    value = float(values[field])
+                    # 0 分保持整数 0，免得 meta.json 里出现 0 -> 0.0 的无意义改动
+                    fresh = 0 if value == 0 else round(value, 1)
                 else:
                     fresh = values[field]
             elif field in override_only:
