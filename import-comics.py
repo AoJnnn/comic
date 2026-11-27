@@ -554,12 +554,23 @@ def main() -> int:
 
     for index, (folder_name, folder, files) in enumerate(books, start=1):
         info = parse_folder_name(folder_name)
-        slug = slug_for_folder(folder_name, [b[0] for b in books]) or slugify(info["title"])
+        mapped = slug_for_folder(folder_name, [b[0] for b in books])
+        slug = mapped or slugify(info["title"])
         if not slug:
             # 中文/日文整段没有 ASCII：用 comic-序号，序号固定跟着文件夹排序走
             slug = f"comic-{index}"
-        elif slug in used_slugs and slug not in known:
-            slug = f"{slug}-{index}"
+        if not mapped and slug in used_slugs:
+            rec = known.get(slug)
+            same = bool(rec) and (
+                rec.get("title") == info["title"] or int(rec.get("pages") or -1) == len(files)
+            )
+            if not same:
+                # 撞了别人的目录名（比如新的 comic-17 已经存在）：加序号，绝不覆盖
+                base = slug
+                bump = 2
+                while f"{base}-{bump}" in used_slugs:
+                    bump += 1
+                slug = f"{base}-{bump}"
 
         target_dir = os.path.join(PAGES, slug)
         existing = 0

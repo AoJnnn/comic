@@ -1,20 +1,23 @@
 # -*- coding: utf-8 -*-
-"""打开本地的标签编辑器：批量改标签 / 评分 / 作者，存回 site/tags.json。
+"""打开本地的「漫画管理台」：一个网页里改标签、加新书、重压单本、删书、构建。
 
     python edit-tags.py            # 起服务并打开浏览器
     python edit-tags.py --port 8770 --no-browser
 
-页面里每条都是输入框，改完按「保存」，只有真正改过的字段才写进 site/tags.json；
-接着点「开始同步」会依次跑 import-comics.py --sync-tags、pack-comics.py、generate-site.py，
-本地 8767 的预览刷新后就能看到效果。
+页面里每条都是输入框，改完按「保存」直接写回 site/tags.json 并合并进 meta.json；
+顶栏「一键构建」= 合并标签 + 加密打包 + 生成页面；
+「新书」区会列出源目录里还没导入的文件夹，点一下就能导入并构建；
+每行右边的「重压 / 删除」处理已上传过的书。
 """
 
 import argparse
 import hashlib
 import hmac
+import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -36,6 +39,9 @@ STEP_SCRIPTS = [
 
 LOG_LOCK = threading.Lock()
 LOG = []
+
+# 后台任务：同一时间只跑一个，页面轮询 /api/log 拿进度
+JOB = {"running": False, "name": "", "lines": [], "ok": None, "started": 0.0}
 
 
 def read_json(path, fallback):
@@ -222,6 +228,174 @@ def run_pipeline():
     return True
 
 
+# ---------------------------------------------------------------- 后台任务
+
+def _job_emit(line):
+    stamp = time.strftime("%H:%M:%S")
+    with LOG_LOCK:
+        JOB["lines"].append(f"[{stamp}] {line}")
+
+
+def _job_run(name, steps):
+    with LOG_LOCK:
+        JOB.update(running=True, name=name, lines=[], ok=None, started=time.time())
+    _job_emit(f"== {name}")
+    ok = True
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    for label, args in steps:
+        _job_emit(f"-- {label}")
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-u"] + args,
+                cwd=ROOT,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+            )
+        except OSError as error:
+            _job_emit(f"!! 启动失败：{error}")
+            ok = False
+            break
+        for line in proc.stdout:
+            line = line.rstrip()
+            if line:
+                _job_emit("   " + line)
+        code = proc.wait()
+        if code != 0:
+            _job_emit(f"!! {label} 失败（退出码 {code}）")
+            ok = False
+            break
+    _job_emit("完成。" if ok else "有步骤失败，看上面的日志。")
+    with LOG_LOCK:
+        JOB.update(running=False, ok=ok)
+
+
+def start_job(name, steps):
+    with LOG_LOCK:
+        if JOB["running"]:
+            return False
+        JOB.update(running=True, name=name, lines=[], ok=None, started=time.time())
+    threading.Thread(target=_job_run, args=(name, steps), daemon=True).start()
+    return True
+
+
+def job_state(since=0):
+    with LOG_LOCK:
+        return {
+            "running": JOB["running"],
+            "name": JOB["name"],
+            "ok": JOB["ok"],
+            "total": len(JOB["lines"]),
+            "lines": JOB["lines"][since:],
+        }
+
+
+def jd_steps(kind, slug=""):
+    """按动作拼出要跑的命令序列。"""
+    build = [
+        ("合并标签", ["import-comics.py", "--sync-tags"]),
+        ("加密打包", ["pack-comics.py"]),
+        ("生成页面", ["generate-site.py"]),
+    ]
+    if kind == "build":
+        return build
+    if kind == "import-new":
+        return [
+            ("导入新漫画（压缩）", ["import-comics.py"]),
+            ("重建元数据", ["import-comics.py", "--rebuild-meta"]),
+        ] + build
+    if kind == "reimport":
+        return [
+            ("重压这一本", ["import-comics.py", "--only", slug]),
+            ("重建元数据", ["import-comics.py", "--rebuild-meta"]),
+        ] + build
+    if kind == "delete":
+        return [
+            ("重建元数据", ["import-comics.py", "--rebuild-meta"]),
+        ] + build
+    return []
+
+
+def delete_book(slug):
+    """删掉一本：压缩页、加密包、meta 记录、tags 记录。"""
+    pages = os.path.join(ROOT, "site", "pages", slug)
+    pack = os.path.join(ROOT, "site", "packs", f"{slug}.pack")
+    if os.path.isdir(pages):
+        shutil.rmtree(pages)
+    if os.path.exists(pack):
+        os.remove(pack)
+    meta = read_json(META, {"books": []})
+    meta["books"] = [b for b in meta.get("books", []) if b.get("slug") != slug]
+    with open(META, "w", encoding="utf-8", newline="\n") as fh:
+        json.dump(meta, fh, ensure_ascii=False, indent=2)
+        fh.write("\n")
+    manual = read_json(TAGS, {})
+    if slug in manual:
+        manual.pop(slug)
+        with open(TAGS, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(manual, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+    return True
+
+
+_IC = None
+
+
+def importer():
+    """把 import-comics.py 当模块加载，复用它的解析/映射函数。"""
+    global _IC
+    if _IC is None:
+        path = os.path.join(ROOT, "import-comics.py")
+        spec = importlib.util.spec_from_file_location("import_comics", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _IC = module
+    return _IC
+
+
+def scan_new():
+    """源目录里还没导入的文件夹。"""
+    ic = importer()
+    if not os.path.isdir(ic.SRC):
+        return [], ic.SRC
+    folders = sorted(
+        name for name in os.listdir(ic.SRC) if os.path.isdir(os.path.join(ic.SRC, name))
+    )
+    meta = read_json(META, {"books": []})
+    slugs = {b.get("slug") for b in meta.get("books", [])}
+    pages_dir = os.path.join(ROOT, "site", "pages")
+    if os.path.isdir(pages_dir):
+        slugs |= {name for name in os.listdir(pages_dir)}
+    already = set()
+    for name in folders:
+        mapped = ic.slug_for_folder(name, folders)
+        if mapped:
+            already.add(name)
+    out = []
+    for name in folders:
+        if name in already:
+            continue
+        info = ic.parse_folder_name(name)
+        candidate = ic.slugify(info["title"])
+        if candidate and candidate in slugs:
+            continue  # 导过了，只是映射表里没写
+        pages = ic.source_page_count(name)
+        out.append(
+            {
+                "folder": name,
+                "title": info["title"],
+                "circle": info["circle"],
+                "author": info["author"],
+                "pages": pages,
+            }
+        )
+    return out, ic.SRC
+
+
 PAGE = r"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -259,8 +433,8 @@ PAGE = r"""<!doctype html>
   .grid { min-width: 1000px; }
   .gr {
     display: grid;
-    grid-template-columns: 52px minmax(200px, 1.5fr) minmax(130px, 1fr) minmax(120px, 1fr) 64px
-                           minmax(160px, 1.2fr) 70px minmax(120px, 1fr) 132px;
+    grid-template-columns: 52px minmax(200px, 1.4fr) minmax(120px, 1fr) minmax(120px, 1fr) 64px
+                           minmax(150px, 1.2fr) 66px minmax(110px, 1fr) 118px 92px;
     gap: 0 10px; align-items: center;
     padding: 6px 0; border-bottom: 1px solid var(--line);
   }
@@ -296,15 +470,31 @@ PAGE = r"""<!doctype html>
   #gate button { margin-top: 12px; }
   #main { display: none; }
   #main.show { display: block; }
+  #newbox {
+    margin: 12px 0; padding: 10px 14px; border: 1px dashed var(--line); background: #fffdf8;
+    font-size: 13px;
+  }
+  #newbox.has { border-style: solid; border-color: #d9b48f; background: #fdf6ee; }
+  #newbox .list { margin: 6px 0 0; padding: 0; list-style: none; }
+  #newbox li { padding: 3px 0; color: var(--ink); }
+  #newbox li span.meta { color: var(--muted); font-size: 12px; }
+  .ops { display: flex; gap: 4px; }
+  .ops button {
+    padding: 3px 6px; font-size: 11px; line-height: 1.2;
+    border: 1px solid var(--line); background: #fffdf8; color: var(--muted); cursor: pointer;
+  }
+  .ops button:hover { border-color: var(--red); color: var(--red); }
+  button[disabled] { opacity: .45; cursor: default; }
 </style>
 </head>
 <body>
 <header>
-  <h1>编号 + 标签编辑器</h1>
-  <div class="hint">直接改表格 → 保存 → 开始同步（合并 tags.json、重新打包、生成页面）。本地预览 http://127.0.0.1:8767/ 刷新就能看到。</div>
+  <h1>漫画管理台</h1>
+  <div class="hint">改表格 → 保存（自动合并进 meta.json）→ 一键构建（加密打包 + 生成页面）。本地预览 http://127.0.0.1:8767/ 刷新就能看到。</div>
   <div class="bar">
     <button class="primary" id="save">保存到 tags.json</button>
-    <button id="sync">开始同步（打包 + 生成）</button>
+    <button id="sync">一键构建（打包 + 生成）</button>
+    <button id="import-new">扫描新书</button>
     <button id="reload">重新读取</button>
     <span id="status"></span>
   </div>
@@ -317,9 +507,10 @@ PAGE = r"""<!doctype html>
   <span id="gate-msg" class="hint"></span>
 </section>
 <main id="main">
+  <div id="newbox"></div>
   <div class="grid" id="grid">
     <div class="gr head" id="head">
-      <span>#</span><span>书名</span><span>社团</span><span>作者</span><span>封面</span><span>标签（逗号分隔）</span><span>评分</span><span>备注</span><span>slug · 页数</span>
+      <span>#</span><span>书名</span><span>社团</span><span>作者</span><span>封面</span><span>标签（逗号分隔）</span><span>评分</span><span>备注</span><span>slug · 页数</span><span>操作</span>
     </div>
     <div id="rows"></div>
   </div>
@@ -396,6 +587,24 @@ function cells(book, index) {
   slug.title = '#/read/' + book.slug;
   row.appendChild(slug);
 
+  const ops = document.createElement('div');
+  ops.className = 'ops';
+  const reimport = document.createElement('button');
+  reimport.type = 'button';
+  reimport.textContent = '重压';
+  reimport.title = '换了图片但页数没变时点这个：只重压这一本';
+  reimport.addEventListener('click', () => runJob('reimport', book.slug));
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.textContent = '删除';
+  remove.title = '删掉这本书（压缩页 + 加密包 + 元数据）';
+  remove.addEventListener('click', () => {
+    if (!confirm('确定删掉《' + (book.title || book.slug) + '》？源目录里的原图不会动。')) return;
+    runJob('delete', book.slug);
+  });
+  ops.append(reimport, remove);
+  row.appendChild(ops);
+
   row.addEventListener('input', () => {
     const before = state.original.get(book.slug);
     const now = readRow(row);
@@ -439,6 +648,7 @@ async function load(pass) {
   $('gate').style.display = 'none';
   $('main').classList.add('show');
   status(state.books.length + ' 本');
+  loadNew();
   return true;
 }
 
@@ -463,20 +673,106 @@ async function save() {
 }
 
 async function sync() {
-  $('sync').disabled = true;
+  return runJob('build');
+}
+
+// 统一的后台任务：POST /api/action 起任务，再轮询 /api/log 把日志滚出来。
+let polling = null;
+
+function setBusy(busy) {
+  for (const id of ['sync', 'import-new', 'save', 'reload']) {
+    const node = $(id);
+    if (node) node.disabled = busy;
+  }
+}
+
+async function runJob(kind, slug) {
+  if (polling) return;
+  setBusy(true);
   $('log').classList.add('show');
   $('log').textContent = '开始…';
   status('运行中…');
   try {
-    const res = await fetch('/api/sync', { method: 'POST', headers: { 'X-Shelf-Pass': state.pass, 'X-Shelf-Salt': saltBase } });
+    const res = await fetch('/api/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Shelf-Pass': state.pass, 'X-Shelf-Salt': saltBase },
+      body: JSON.stringify({ kind, slug: slug || '' }),
+    });
     const data = await res.json();
-    $('log').textContent = (data.log || []).join('\n');
-    status(data.ok ? '同步完成' : '同步失败，看下面的日志', data.ok ? 'ok' : 'err');
+    if (!res.ok) {
+      status('启动失败：' + (data.error || res.status), 'err');
+      setBusy(false);
+      return;
+    }
+    await poll();
   } catch (error) {
-    status('同步失败：' + error.message, 'err');
-  } finally {
-    $('sync').disabled = false;
+    status('失败：' + error.message, 'err');
+    setBusy(false);
   }
+}
+
+function poll() {
+  return new Promise((resolve) => {
+    let since = 0;
+    const tick = async () => {
+      try {
+        const res = await fetch('/api/log?since=' + since, { headers: { 'X-Shelf-Pass': state.pass, 'X-Shelf-Salt': saltBase } });
+        const data = await res.json();
+        if (data.lines && data.lines.length) {
+          $('log').textContent += (since ? '\n' : '') + data.lines.join('\n');
+          $('log').scrollTop = $('log').scrollHeight;
+          since = data.total;
+        }
+        if (data.running) {
+          setTimeout(tick, 800);
+          return;
+        }
+        polling = null;
+        setBusy(false);
+        status(data.ok ? '完成' : '有步骤失败，看下面的日志', data.ok ? 'ok' : 'err');
+        await load(state.pass);
+        loadNew();
+        resolve();
+      } catch (error) {
+        polling = null;
+        setBusy(false);
+        status('日志读取失败：' + error.message, 'err');
+        resolve();
+      }
+    };
+    polling = setTimeout(tick, 400);
+  });
+}
+
+async function loadNew() {
+  const res = await fetch('/api/new', { headers: { 'X-Shelf-Pass': state.pass, 'X-Shelf-Salt': saltBase } });
+  if (!res.ok) return;
+  const data = await res.json();
+  const box = $('newbox');
+  box.innerHTML = '';
+  const items = data.books || [];
+  if (!items.length) {
+    box.className = '';
+    box.textContent = '源目录里没有新漫画（' + data.source + '）。把文件夹放进去后点右上角「扫描新书」。';
+    return;
+  }
+  box.className = 'has';
+  const head = document.createElement('div');
+  head.innerHTML = '发现 <strong>' + items.length + '</strong> 本还没导入的漫画，点「导入这些新书」会压缩 + 打包 + 生成页面：';
+  const btn = document.createElement('button');
+  btn.className = 'primary';
+  btn.textContent = '导入这些新书';
+  btn.style.margin = '8px 0 4px';
+  btn.addEventListener('click', () => runJob('import-new'));
+  const list = document.createElement('ul');
+  list.className = 'list';
+  items.slice(0, 40).forEach((item) => {
+    const li = document.createElement('li');
+    li.innerHTML = '《' + item.title + '》<span class="meta"> · ' + item.pages + ' 页 · ' +
+      (item.circle || '无社团') + (item.author ? ' / ' + item.author : '') + '</span>';
+    list.appendChild(li);
+  });
+  box.append(head, btn, list);
 }
 
 // 口令只用来核对是不是本人；salt 由服务器给，写回时用服务器给的 key 头。
@@ -505,7 +801,8 @@ $('gate-pass').addEventListener('keydown', (event) => {
 });
 $('save').addEventListener('click', () => (state.pass ? save() : null));
 $('sync').addEventListener('click', sync);
-$('reload').addEventListener('click', () => (state.pass ? load(state.pass) : null));
+$('import-new').addEventListener('click', () => (state.pass ? runJob('import-new') : null));
+$('reload').addEventListener('click', () => (state.pass ? load(state.pass).then(loadNew) : null));
 
 $('gate-pass').focus();
 </script>
@@ -572,6 +869,31 @@ class Handler(BaseHTTPRequestHandler):
                 book["cover"] = f"/api/pages/{book['slug']}.webp"
             self._send(200, json.dumps({"books": books, "today": date.today().isoformat()}, ensure_ascii=False))
             return
+        if self.path.startswith("/api/new"):
+            ok, _ = self._authorized()
+            if not ok:
+                self._send(401, json.dumps({"error": "口令不对"}, ensure_ascii=False))
+                return
+            try:
+                books, source = scan_new()
+            except (OSError, ValueError) as error:
+                self._send(500, json.dumps({"error": str(error)}, ensure_ascii=False))
+                return
+            self._send(200, json.dumps({"books": books, "source": source}, ensure_ascii=False))
+            return
+        if self.path.startswith("/api/log"):
+            ok, _ = self._authorized()
+            if not ok:
+                self._send(401, json.dumps({"error": "口令不对"}, ensure_ascii=False))
+                return
+            since = 0
+            if "since=" in self.path:
+                try:
+                    since = int(self.path.split("since=")[1].split("&")[0])
+                except ValueError:
+                    since = 0
+            self._send(200, json.dumps(job_state(since), ensure_ascii=False))
+            return
         self._send(404, json.dumps({"error": "not found"}))
 
     def do_POST(self):
@@ -597,6 +919,36 @@ class Handler(BaseHTTPRequestHandler):
             with LOG_LOCK:
                 log = list(LOG)
             self._send(200, json.dumps({"ok": done, "log": log}, ensure_ascii=False))
+        elif self.path.startswith("/api/action"):
+            try:
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except ValueError:
+                payload = {}
+            kind = str(payload.get("kind") or "")
+            slug = str(payload.get("slug") or "")
+            if kind not in ("build", "import-new", "reimport", "delete"):
+                self._send(400, json.dumps({"error": "未知动作"}, ensure_ascii=False))
+                return
+            if kind == "delete":
+                if not slug:
+                    self._send(400, json.dumps({"error": "缺少 slug"}, ensure_ascii=False))
+                    return
+                try:
+                    delete_book(slug)
+                except OSError as error:
+                    self._send(500, json.dumps({"error": str(error)}, ensure_ascii=False))
+                    return
+            labels = {
+                "build": "一键构建",
+                "import-new": "导入新书",
+                "reimport": "重压 " + slug,
+                "delete": "删除 " + slug,
+            }
+            started = start_job(labels[kind], jd_steps(kind, slug))
+            if not started:
+                self._send(409, json.dumps({"error": "已经有一个任务在跑"}, ensure_ascii=False))
+                return
+            self._send(200, json.dumps({"ok": True, "job": labels[kind]}, ensure_ascii=False))
         else:
             self._send(404, json.dumps({"error": "not found"}))
 
