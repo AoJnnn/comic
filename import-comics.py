@@ -395,13 +395,88 @@ def rebuild_meta() -> int:
     return 0
 
 
+TAGS_JSON = os.path.join(ROOT, "site", "tags.json")
+
+
+def sync_tags() -> int:
+    """把 site/tags.json 里人工填的内容合并进 meta.json。
+
+    tags.json 的形式（键就是 site/pages 下的目录名，也就是网址里的 slug）：
+
+        {
+          "comic-15": {"tags": ["百合", "日常"], "rating": 8.5, "author": "Chipcat",
+                       "circle": "彩虹サンデー", "note": "第 3 卷"},
+          "02": {"tags": ["百合"]}
+        }
+
+    只合并写了的字段（tags / rating / author / circle / title / note），没写的保持原值。
+    """
+    if not os.path.exists(TAGS_JSON):
+        print(f"没有 {TAGS_JSON}，先建一个（格式见 README）")
+        return 1
+    if not os.path.exists(META):
+        print(f"还没有 {META}，先跑一次 import-comics.py")
+        return 1
+
+    with open(TAGS_JSON, encoding="utf-8") as fh:
+        manual = json.load(fh)
+    if not isinstance(manual, dict):
+        print('tags.json 顶层应该是对象：{ "slug": { ... } }')
+        return 1
+
+    with open(META, encoding="utf-8") as fh:
+        meta = json.load(fh)
+
+    known = {book["slug"]: book for book in meta.get("books", [])}
+    fields = ("tags", "rating", "author", "circle", "title", "note")
+    changed = 0
+    unknown = []
+    for slug, values in manual.items():
+        if slug.startswith("_"):
+            continue  # 可以用 "_说明" 写备注
+        book = known.get(slug)
+        if book is None:
+            unknown.append(slug)
+            continue
+        touched = False
+        for field in fields:
+            if field not in values or values[field] is None:
+                continue
+            if field == "tags":
+                tags = [str(t).strip() for t in values[field] if str(t).strip()]
+                if book.get("tags") != tags:
+                    book["tags"] = tags
+                    touched = True
+            elif field == "rating":
+                rating = round(float(values[field]), 1)
+                if book.get("rating") != rating:
+                    book["rating"] = rating
+                    touched = True
+            elif book.get(field) != values[field]:
+                book[field] = values[field]
+                touched = True
+        if touched:
+            changed += 1
+            print(f"  {slug:28s} {book['title'][:26]}")
+
+    save_meta(meta)
+    print(f"tags.json 已合并：{changed} 本有更新，共 {len(known)} 本")
+    if unknown:
+        print("!! 这些 slug 不在 meta.json 里（拼错了？）：" + ", ".join(unknown))
+        return 1
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--force", action="store_true", help="已有图片也重新压缩")
     ap.add_argument("--rebuild-meta", action="store_true", help="按压缩好的目录重建 meta.json")
+    ap.add_argument("--sync-tags", action="store_true", help="把 site/tags.json 里人工填的标签/作者/评分合并进 meta.json")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
+    if args.sync_tags:
+        return sync_tags()
     if args.rebuild_meta:
         return rebuild_meta()
 

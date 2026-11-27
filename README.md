@@ -2,6 +2,8 @@
 
 私人收藏的漫画，做成「口令解锁 → 书架 → 阅读器」的静态站。
 
+线上：<https://aojnnn.github.io/comic/>
+
 ## 它是什么
 
 - 页面是普通静态 HTML/JS，部署在 GitHub Pages 上；
@@ -18,29 +20,74 @@ comic/
 ├─ import-comics.py     源文件夹 → site/pages/<slug>/pNNN.webp（压缩页 + meta.json）
 ├─ pack-comics.py       打包加密 → site/packs/<slug>.pack + index.enc.json.txt（增量）
 ├─ generate-site.py     生成 index.html / assets/main.css / assets/app.js
-├─ do.py                本地预览 http://127.0.0.1:8766
-├─ meta.json            书目元数据（标签、评分手改这里）
+├─ do.py                本地预览（python do.py --port 8767）
+├─ selfcheck.py         列出每本书的 slug / 页数 / 解析出的标题和社团
+├─ _deploy.ps1          建仓库 / 推送 / 开 Pages（-KeepRepo 只推送）
+├─ meta.json            书目元数据（由脚本生成，手改请走 site/tags.json）
 ├─ site/                要发布的成品
 │  ├─ index.html
+│  ├─ tags.json         人工填的标签 / 评分 / 作者（见下文）
 │  ├─ assets/           base.css（主站样式）、main.css、app.js
 │  ├─ packs/            <slug>.pack、index.enc.json.txt
 │  └─ pages/            压缩页（打包用；不参与部署）
 └─ local/.pack-cache.json  增量缓存（不入库）
 ```
 
+## 怎么改标签、作者、评分
+
+**不要直接改 `meta.json`**：跑 `import-comics.py --rebuild-meta` 时它会按文件夹名重算标题、社团、作者，手改会丢。请改 `site/tags.json`，用 slug（`site/pages` 下的目录名，也就是网址里 `#/read/<slug>` 那一段；不知道哪本用 `python selfcheck.py` 查）作键：
+
+```json
+{
+  "_说明": "以下划线开头的键会被忽略，可以自己写注释",
+  "comic-15": {
+    "tags": ["百合", "校园"],
+    "rating": 8.5,
+    "author": "Chipcat",
+    "circle": "彩虹サンデー",
+    "title": "白花与蚕",
+    "note": "两卷本的第一卷"
+  },
+  "02": { "tags": ["百合"] }
+}
+```
+
+- 只写要改的字段（`tags` / `rating` / `author` / `circle` / `title` / `note`），没写的保留 `meta.json` 里的原值；
+- `rating` 是 10 分制（书架上的星星 = `rating / 2`），`0` 表示未评分；
+- `tags` 会显示在卡片下方（最多 4 个），也参与搜索匹配；
+- 合并后跑一次 `pack-comics.py`（书目在加密索引里，必须重打索引）和 `generate-site.py`。
+
 ## 日常流程
 
 ```powershell
-cd D:\AllThing\Documents\program\AnimeInfo\comic
-python import-comics.py     # 1) 把新书压缩进来（已有的跳过）
-python pack-comics.py       # 2) 只重打「页内容或元数据变了」的书
-python generate-site.py     # 3) 改过页面模板时才需要
-python do.py                # 4) 本地预览
+cd D:\AllThing\Documents\program\comic
+
+# 1) 加新书：把文件夹放进 D:\AllThing\Pictures\comic
+python -u import-comics.py            # 压缩新书（已有页面的书跳过；--force 全部重压）
+python -u import-comics.py --rebuild-meta   # 需要重算标题/作者时用
+
+# 2) 改标签 / 评分 / 作者（编辑 site/tags.json 后）
+python -u import-comics.py --sync-tags
+
+# 3) 打包 + 生成页面
+python -u pack-comics.py              # 只重打「页内容或元数据变了」的书
+python -u generate-site.py            # 改过模板或数据后都要跑
+
+# 4) 本地看，没问题再推到 GitHub
+python do.py --port 8767
+pwsh -File _deploy.ps1 -KeepRepo      # 只提交推送；首次发布去掉 -KeepRepo
 ```
 
-改标签、评分：直接编辑 `meta.json` 里对应 `books[]` 的 `tags` / `rating` / `note`，再跑一次 `pack-comics.py`（只有改动的书会重打）。
-
 增量判定：`local/.pack-cache.json` 记着每本书「页文件名 + 页内容 sha256」和「元数据指纹」，两者都没变就跳过。想强制全量：`python pack-comics.py --force`。
+
+`_deploy.ps1` 需要本机已配置 `git` 的 GitHub 凭据；推送走 SSH（`git@github.com:AoJnnn/comic.git`），HTTPS 在这台机器上经常被重置连接。
+
+## 阅读器
+
+- **连续**（默认）：所有页铺成一列，滚轮/滑动一路往下；地址里会实时带上 `?page=N`，刷新或收藏后停在原页；
+- **单页**：一屏一张，顶部有「← 上一页」「下一页 →」，也支持左右滑动和键盘方向键；
+- 阅读页会隐藏站点导航和页脚，整屏显示；点「← 书架」回来；
+- 图片按需解密：只请求当前页附近几十 KB 的密文（HTTP Range），不会整包下载。
 
 ## 加密格式
 
@@ -57,9 +104,10 @@ pack  = "CMCP" | ver(1) | salt(16) | iv(12) | count(4 BE)
 
 ## 口令
 
-默认 `yuri2026`；要换口令，打包时设置环境变量 `COMIC_PASSWORD`：
+默认 `yuri2026`；要换口令，打包时设置环境变量 `COMIC_PASSWORD`（改完所有客户端都要重新输入）：
 
 ```powershell
 $env:COMIC_PASSWORD = "新口令"
 python pack-comics.py --force
+python generate-site.py
 ```

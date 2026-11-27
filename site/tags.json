@@ -1,0 +1,14 @@
+{
+  "_说明": "改这里就行：键 = site/pages 下的目录名（也就是网址 #/read/<slug> 里的那段，可用 python -u selfcheck.py 查）。只写要改的字段，没写的保持 meta.json 里的原值。改完依次运行：python -u import-comics.py --sync-tags → python -u pack-comics.py → python -u generate-site.py → pwsh -File _deploy.ps1 -KeepRepo",
+  "_字段示例": {
+    "tags": ["百合", "日常"],
+    "rating": 8.5,
+    "author": "作者名",
+    "circle": "社团名",
+    "title": "书名",
+    "note": "备注"
+  },
+  "_示例": {
+    "comic-15": { "tags": ["百合", "校园"], "rating": 8.5, "author": "Chipcat", "note": "两卷本的第一卷" }
+  }
+}
