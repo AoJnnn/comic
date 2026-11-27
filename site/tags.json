@@ -15,7 +15,7 @@
     "tags": [
       "强制"
     ],
-    "rating": 5.0,
+    "rating": 7.0,
     "author": "浅貝もっちぬ",
     "note": ""
   },
@@ -24,7 +24,7 @@
       "莉可丽丝",
       "百合"
     ],
-    "rating": 0.0,
+    "rating": 8.0,
     "author": "虫ハラ",
     "note": ""
   },
@@ -32,7 +32,7 @@
     "tags": [
       "百合"
     ],
-    "rating": 0.0,
+    "rating": 7.0,
     "author": "",
     "note": ""
   },
@@ -41,7 +41,7 @@
       "百合",
       "崩铁"
     ],
-    "rating": 0.0,
+    "rating": 8.0,
     "author": "元宵",
     "note": ""
   },
@@ -50,7 +50,7 @@
       "萝莉",
       "百合"
     ],
-    "rating": 0.0,
+    "rating": 8.0,
     "author": "泣きえくぼ",
     "note": ""
   },
@@ -58,7 +58,7 @@
     "tags": [
       "强制"
     ],
-    "rating": 0.0,
+    "rating": 7.0,
     "author": "浅貝もっちぬ",
     "note": ""
   },
@@ -68,22 +68,23 @@
       "骨科",
       "姐妹"
     ],
-    "rating": 0.0,
+    "rating": 9.0,
     "author": "",
     "note": ""
   },
   "comic-dm": {
-    "tags": [],
-    "rating": 0.0,
+    "tags": [
+      "百合"
+    ],
+    "rating": 7.0,
     "author": "",
     "note": ""
   },
   "1-7": {
     "tags": [
-      "百合",
       "纯爱"
     ],
-    "rating": 0.0,
+    "rating": 7.0,
     "author": "",
     "note": ""
   },
@@ -91,7 +92,7 @@
     "tags": [
       "萝莉"
     ],
-    "rating": 0.0,
+    "rating": 6.0,
     "author": "",
     "note": ""
   },
@@ -100,7 +101,7 @@
       "萝莉",
       "触手"
     ],
-    "rating": 0.0,
+    "rating": 8.0,
     "author": "柊ハニカ",
     "note": ""
   },
@@ -109,7 +110,7 @@
       "萝莉",
       "百合"
     ],
-    "rating": 0.0,
+    "rating": 7.0,
     "author": "雁",
     "note": ""
   },
@@ -118,7 +119,7 @@
       "萝莉",
       "百合"
     ],
-    "rating": 0.0,
+    "rating": 7.0,
     "author": "雁",
     "note": ""
   },
@@ -128,7 +129,7 @@
       "百合",
       "触手"
     ],
-    "rating": 0.0,
+    "rating": 8.0,
     "author": "雁",
     "note": ""
   },
@@ -136,7 +137,7 @@
     "tags": [
       "强制"
     ],
-    "rating": 0.0,
+    "rating": 7.0,
     "author": "淺貝もっちぬ",
     "note": ""
   },
@@ -145,7 +146,7 @@
       "百合",
       "明日方舟"
     ],
-    "rating": 0.0,
+    "rating": 6.0,
     "author": "",
     "note": ""
   },
@@ -153,7 +154,7 @@
     "tags": [
       "萝莉"
     ],
-    "rating": 0.0,
+    "rating": 7.0,
     "author": "笹ノ間にび",
     "note": ""
   },
@@ -161,7 +162,7 @@
     "tags": [
       "百合"
     ],
-    "rating": 0.0,
+    "rating": 6.0,
     "author": "",
     "note": ""
   },
@@ -170,7 +171,7 @@
       "百合",
       "崩铁"
     ],
-    "rating": 0.0,
+    "rating": 6.0,
     "author": "プラム",
     "note": ""
   },
@@ -178,19 +179,19 @@
     "tags": [
       "百合"
     ],
-    "rating": 0.0,
+    "rating": 6.0,
     "author": "まぐろシャイニング",
     "note": ""
   },
   "1": {
     "tags": [],
-    "rating": 0.0,
+    "rating": 6.0,
     "author": "",
     "note": ""
   },
   "2": {
     "tags": [],
-    "rating": 0.0,
+    "rating": 6.0,
     "author": "",
     "note": ""
   },
@@ -198,7 +199,7 @@
     "tags": [
       "露出"
     ],
-    "rating": 0.0,
+    "rating": 9.0,
     "author": "Chipcat",
     "note": ""
   },
@@ -206,7 +207,7 @@
     "tags": [
       "强制"
     ],
-    "rating": 0.0,
+    "rating": 8.0,
     "author": "浅貝もっちぬ",
     "note": ""
   },
@@ -215,7 +216,7 @@
       "百合",
       "百破"
     ],
-    "rating": 0.0,
+    "rating": 9.0,
     "author": "Chipcat",
     "note": ""
   },
@@ -224,7 +225,7 @@
       "百合",
       "萝莉"
     ],
-    "rating": 0.0,
+    "rating": 7.0,
     "author": "",
     "note": ""
   },
@@ -232,7 +233,7 @@
     "tags": [
       "百合"
     ],
-    "rating": 0.0,
+    "rating": 6.0,
     "author": "",
     "note": ""
   },
@@ -241,17 +242,8 @@
       "百合",
       "萝莉"
     ],
-    "rating": 0.0,
+    "rating": 7.0,
     "author": "",
-    "note": ""
-  },
-  "02": {
-    "tags": [
-      "百合",
-      "萝莉"
-    ],
-    "rating": 0.0,
-    "author": "白玉もち",
     "note": ""
   },
   "comic-18": {
@@ -259,7 +251,7 @@
       "百合",
       "素祥"
     ],
-    "rating": 0.0,
+    "rating": 6.0,
     "author": "ちょうせつ",
     "note": ""
   },
@@ -268,7 +260,7 @@
       "百合",
       "原神"
     ],
-    "rating": 0.0,
+    "rating": 4.0,
     "author": "",
     "note": ""
   },
@@ -276,7 +268,7 @@
     "tags": [
       "强制"
     ],
-    "rating": 0.0,
+    "rating": 7.0,
     "author": "柊ハニカ",
     "note": ""
   }
