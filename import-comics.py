@@ -409,7 +409,9 @@ def sync_tags() -> int:
           "02": {"tags": ["百合"]}
         }
 
-    只合并写了的字段（tags / rating / author / circle / title / note），没写的保持原值。
+    只合并写了的字段（tags / rating / author / circle / title / note），没写的回到默认值
+    （空标签、评分 0、空作者…）：tags.json 是这几个字段的唯一事实来源，
+    --rebuild-meta 负责重建书名/社团，两边不打架。
     """
     if not os.path.exists(TAGS_JSON):
         print(f"没有 {TAGS_JSON}，先建一个（格式见 README）")
@@ -429,35 +431,42 @@ def sync_tags() -> int:
 
     known = {book["slug"]: book for book in meta.get("books", [])}
     fields = ("tags", "rating", "author", "circle", "title", "note")
+    defaults = {"tags": [], "rating": 0, "author": "", "circle": "", "title": "", "note": ""}
     changed = 0
     unknown = []
-    for slug, values in manual.items():
-        if slug.startswith("_"):
-            continue  # 可以用 "_说明" 写备注
-        book = known.get(slug)
-        if book is None:
-            unknown.append(slug)
-            continue
+    # 只看 tags.json，正文由 --rebuild-meta 维护。这里把「slug 没写某个字段」理解为
+    # 「这个字段不想要了」，回到默认值——否则表格里清空标签/评分永远不生效。
+    # 书名和社团只允许 tags.json 覆盖，没写就保留 meta 里从文件夹解析出来的值，
+    # 免得只填了标签就把书名清空。
+    override_only = ("title", "circle")
+    for slug, book in known.items():
+        values = manual.get(slug) or {}
+        if not isinstance(values, dict):
+            values = {}
         touched = False
         for field in fields:
-            if field not in values or values[field] is None:
+            if field in values and values[field] is not None:
+                if field == "tags":
+                    fresh = [str(t).strip() for t in values[field] if str(t).strip()]
+                elif field == "rating":
+                    fresh = round(float(values[field]), 1)
+                else:
+                    fresh = values[field]
+            elif field in override_only:
                 continue
-            if field == "tags":
-                tags = [str(t).strip() for t in values[field] if str(t).strip()]
-                if book.get("tags") != tags:
-                    book["tags"] = tags
-                    touched = True
-            elif field == "rating":
-                rating = round(float(values[field]), 1)
-                if book.get("rating") != rating:
-                    book["rating"] = rating
-                    touched = True
-            elif book.get(field) != values[field]:
-                book[field] = values[field]
+            else:
+                fresh = defaults[field]
+            if book.get(field) != fresh:
+                book[field] = fresh
                 touched = True
         if touched:
             changed += 1
-            print(f"  {slug:28s} {book['title'][:26]}")
+            print(f"  {slug:28s} {str(book.get('title') or '')[:26]}")
+    for slug in manual:
+        if slug.startswith("_"):
+            continue
+        if slug not in known:
+            unknown.append(slug)
 
     save_meta(meta)
     print(f"tags.json 已合并：{changed} 本有更新，共 {len(known)} 本")

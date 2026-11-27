@@ -1,14 +1,212 @@
 {
-  "_说明": "改这里就行：键 = site/pages 下的目录名（也就是网址 #/read/<slug> 里的那段，可用 python -u selfcheck.py 查）。只写要改的字段，没写的保持 meta.json 里的原值。改完依次运行：python -u import-comics.py --sync-tags → python -u pack-comics.py → python -u generate-site.py → pwsh -File _deploy.ps1 -KeepRepo",
+  "_说明": "键 = site/pages 下的目录名（也就是网址 #/read/<slug> 里的那段）；不知道 slug 就 `python edit-tags.py` 打开编辑器改，或 `python -u selfcheck.py` 查。tags/rating/author/note 以这里为准，没写就是空；title/circle 不写则沿用从文件夹名解析出的值。改完依次运行：python -u import-comics.py --sync-tags → python -u pack-comics.py → python -u generate-site.py → pwsh -File _deploy.ps1 -KeepRepo",
   "_字段示例": {
-    "tags": ["百合", "日常"],
+    "tags": [
+      "百合",
+      "日常"
+    ],
     "rating": 8.5,
     "author": "作者名",
     "circle": "社团名",
     "title": "书名",
     "note": "备注"
   },
-  "_示例": {
-    "comic-15": { "tags": ["百合", "校园"], "rating": 8.5, "author": "Chipcat", "note": "两卷本的第一卷" }
+  "av": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "m-29": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "tempt-throb": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "cr-ssi-k": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-1": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-9": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-26": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-16": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "m": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "1-7": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-23": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-21": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "game-girls": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-4": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-5": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-28": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-24": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-20": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-30": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-31": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-17": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-10": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "1": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "2": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-14": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-27": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-15": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-19": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "3": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "02": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-18": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-13": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
+  },
+  "comic-22": {
+    "tags": [],
+    "rating": 0.0,
+    "author": "",
+    "note": ""
   }
 }

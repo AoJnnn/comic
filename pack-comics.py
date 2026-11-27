@@ -60,11 +60,18 @@ PASSWORD = os.environ.get("COMIC_PASSWORD", "yuri2026")
 PBKDF2_ITER = 150_000
 MAGIC = b"CMCP"
 VERSION = 1
+INDEX_VERSION = 2                      # 2 = 索引末尾带 32 字节 HMAC，可单独校验口令
+INDEX_CHECK_MATERIAL = b"index-check"
 
 
 def derive(material: bytes, salt: bytes) -> bytes:
     secret = PASSWORD.encode("utf-8")
     return hashlib.pbkdf2_hmac("sha256", secret + b"|" + material, salt, PBKDF2_ITER, 32)
+
+
+def index_checksum(material: bytes, salt: bytes) -> bytes:
+    """口令校验用：口令 + "|" + material 派生出的 32 字节，口令错就是完全不同的值。"""
+    return derive(material, salt)
 
 
 def page_files(slug: str) -> list[str]:
@@ -169,10 +176,11 @@ def pack_index(books: list[dict], meta: dict) -> str:
         separators=(",", ":"),
     ).encode("utf-8")
     blob = salt + nonce + AESGCM(key).encrypt(nonce, plain, None)
+    blob += index_checksum(INDEX_CHECK_MATERIAL, salt)
     encoded = base64.b64encode(blob).decode()
     return json.dumps(
         {
-            "v": VERSION,
+            "v": INDEX_VERSION,
             "iter": PBKDF2_ITER,
             "chunks": [encoded[i : i + 2048] for i in range(0, len(encoded), 2048)],
         },

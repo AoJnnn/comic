@@ -35,7 +35,26 @@ comic/
 
 ## 怎么改标签、作者、评分
 
-**不要直接改 `meta.json`**：跑 `import-comics.py --rebuild-meta` 时它会按文件夹名重算标题、社团、作者，手改会丢。请改 `site/tags.json`，用 slug（`site/pages` 下的目录名，也就是网址里 `#/read/<slug>` 那一段；不知道哪本用 `python selfcheck.py` 查）作键：
+### 方法一：标签编辑器（推荐，不用抄 slug）
+
+```powershell
+python edit-tags.py                            # http://127.0.0.1:8770/ ，自动开浏览器
+python edit-tags.py --port 8771 --no-browser   # 换端口 / 不开浏览器
+```
+
+输入书架口令后，页面会列出全部书（封面缩略图 + 书名 / 社团 / 作者 / 标签 / 评分 / 备注，
+每行最右边是 slug），直接在格子里改：
+
+- **保存到 tags.json**：把表格写进 `site/tags.json`。`tags` / `rating` / `author` / `note`
+  以表格为准（清空就是清空）；`title` / `circle` 只有改动了才写进去。
+- **开始同步**：依次跑 `import-comics.py --sync-tags` → `pack-comics.py` → `generate-site.py`，
+  下面的日志框显示每一步输出；本地预览 <http://127.0.0.1:8767/> 刷新即可看到。
+
+编辑器只监听 `127.0.0.1`，口令不对连书目列表都不返回。
+
+### 方法二：手改 `site/tags.json`
+
+**不要直接改 `meta.json`**：跑 `import-comics.py --rebuild-meta` 时它会按文件夹名重算标题、社团。请改 `site/tags.json`，用 slug（`site/pages` 下的目录名，也就是网址里 `#/read/<slug>` 那一段；不知道哪本用 `python -u selfcheck.py` 查）作键：
 
 ```json
 {
@@ -52,10 +71,12 @@ comic/
 }
 ```
 
-- 只写要改的字段（`tags` / `rating` / `author` / `circle` / `title` / `note`），没写的保留 `meta.json` 里的原值；
+- `tags` / `rating` / `author` / `note` 以 `tags.json` 为准，没写就是空（清空也能生效）；
+- `title` / `circle` 不写则沿用从文件夹名解析出来的值；
+- 改完 `python -u import-comics.py --sync-tags`，再跑 `pack-comics.py`（书目在加密索引里，必须重打索引）和 `generate-site.py`；
 - `rating` 是 10 分制（书架上的星星 = `rating / 2`），`0` 表示未评分；
-- `tags` 会显示在卡片下方（最多 4 个），也参与搜索匹配；
-- 合并后跑一次 `pack-comics.py`（书目在加密索引里，必须重打索引）和 `generate-site.py`。
+- `tags` 会显示在卡片下方（最多 4 个），也参与搜索匹配。
+
 
 ## 日常流程
 
