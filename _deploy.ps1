@@ -3,14 +3,22 @@
 # site/pages/ 明文页、local/、脚本与临时文件都在 .gitignore 里，不会被提交。
 # 用法：pwsh -File _deploy.ps1            （首次：建仓库 + 开 Pages + push）
 #       pwsh -File _deploy.ps1 -KeepRepo  （之后：只 push）
+#       pwsh -File _deploy.ps1 -KeepRepo -SkipBuild  （site/ 已经是新的，别重跑 build）
 param(
     [switch]$KeepRepo,
+    [switch]$SkipBuild,
     [string]$Repo = 'comic',
     [string]$Owner = 'AoJnnn'
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location 'D:\AllThing\Documents\program\comic'
+
+if (-not $SkipBuild) {
+    Write-Host '== 先跑 build.py（导入 → 重建元数据 → 合并标签 → 加密打包 → 生成页面）'
+    python -u build.py
+    if ($LASTEXITCODE -ne 0) { throw "build.py 失败（退出码 $LASTEXITCODE），没有提交任何东西。" }
+}
 
 $token = $null
 ("protocol=https`nhost=github.com`n`n" | git credential fill 2>$null) | ForEach-Object {

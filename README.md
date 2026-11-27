@@ -17,6 +17,7 @@
 
 ```
 comic/
+├─ build.py             一条命令：导入 → 重建元数据 → 合并标签 → 加密打包 → 生成页面
 ├─ import-comics.py     源文件夹 → site/pages/<slug>/pNNN.webp（压缩页 + meta.json）
 ├─ pack-comics.py       打包加密 → site/packs/<slug>.pack + index.enc.json.txt（增量）
 ├─ generate-site.py     生成 index.html / assets/main.css / assets/app.js
@@ -80,24 +81,45 @@ python edit-tags.py --port 8771 --no-browser   # 换端口 / 不开浏览器
 
 ## 日常流程
 
+**加新漫画 → 一条命令**（导入、重建元数据、合并标签、加密打包、生成页面，全做完）：
+
 ```powershell
 cd D:\AllThing\Documents\program\comic
 
-# 1) 加新书：把文件夹放进 D:\AllThing\Pictures\comic
-python -u import-comics.py            # 压缩新书（已有页面的书跳过；--force 全部重压）
-python -u import-comics.py --rebuild-meta   # 需要重算标题/作者时用
+# 1) 把新文件夹放进 D:\AllThing\Pictures\comic\
+python -u build.py            # 一条命令跑完全部五步
 
-# 2) 改标签 / 评分 / 作者（编辑 site/tags.json 后）
-python -u import-comics.py --sync-tags
-
-# 3) 打包 + 生成页面
-python -u pack-comics.py              # 只重打「页内容或元数据变了」的书
-python -u generate-site.py            # 改过模板或数据后都要跑
-
-# 4) 本地看，没问题再推到 GitHub
+# 2) 本地看，没问题再推到 GitHub
 python do.py --port 8767
-pwsh -File _deploy.ps1 -KeepRepo      # 只提交推送；首次发布去掉 -KeepRepo
+pwsh -File _deploy.ps1 -KeepRepo      # 会先自动跑一遍 build.py，再提交推送
 ```
+
+`build.py` 依次执行：
+
+| 步骤 | 实际命令 |
+|---|---|
+| 导入新漫画（压缩） | `import-comics.py` |
+| 重建元数据（标题/社团/作者） | `import-comics.py --rebuild-meta` |
+| 合并标签 `site/tags.json` | `import-comics.py --sync-tags` |
+| 加密打包 | `pack-comics.py`（增量） |
+| 生成页面 | `generate-site.py` |
+
+只改了标签、没加新书时，用 `python -u build.py --no-import` 跳过前两步，快很多。
+想先看会做什么：`python -u build.py --dry-run`。
+
+### 已经上传过的漫画要改
+
+| 要改什么 | 怎么做 |
+|---|---|
+| 标签 / 评分 / 备注 / 作者 / 社团 / 书名 | 打开 `python edit-tags.py`（http://127.0.0.1:8770）改表格 → 保存（会自动合并进 meta）→ 点「开始同步」；或者改完表格后跑 `python -u build.py --no-import` |
+| 换里面的图片（页数变了） | 直接覆盖源文件夹里的图，然后 `python -u build.py`（导入会清空该书的 `site/pages/<slug>` 再重压） |
+| 换里面的图片（页数没变） | `python -u build.py --only <slug>`，强制重压这一本，其它书不动 |
+| 删掉一本 | 删掉 `site/pages/<slug>/`，跑 `python -u import-comics.py --rebuild-meta`，再 `python -u build.py --no-import` |
+| 整个改名（想要新的网址） | 改 `site/tags.json` 里的 `"title"` 字段最省事；换 slug 要动 `SLUG_SOURCES`，不建议 |
+
+`--only` 可以写多次：`python -u build.py --only comic-15 --only m`。
+
+`_deploy.ps1 -SkipBuild` 可以在 `site/` 已经是最新时跳过 build，直接提交。
 
 增量判定：`local/.pack-cache.json` 记着每本书「页文件名 + 页内容 sha256」和「元数据指纹」，两者都没变就跳过。想强制全量：`python pack-comics.py --force`。
 

@@ -34,80 +34,17 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 SRC = r"D:\AllThing\Pictures\comic"
 # 文件夹名解析的人工修正（按字节稳定，不依赖顺序）
 OVERRIDES = {
-    "下空少女 クトゥルフの深淵": {"title": "下空少女 クトゥルフの深淵", "circle": "xyomouse", "author": "雁"},
-    "下空少女 GAME Girls": {"title": "下空少女 GAME Girls", "circle": "xyomouse", "author": "雁"},
-    "下空少女 〜二人の戯れ〜": {"title": "下空少女 〜二人の戯れ〜", "circle": "xyomouse", "author": "雁"},
-    "M竟在我身边 彼女が隠れドMだった件。": {
-        "title": "M竟在我身边 彼女が隠れドMだった件。",
-        "circle": "ツナ三度",
-        "author": "まぐろシャイニング",
-    },
-    "百合乱暴される淫魔(オリジナル) 3": {
-        "title": "百合乱暴される淫魔 (オリジナル) 3",
-        "circle": "白玉もち",
-        "author": "",
-    },
-    "百合乱暴される淫魔(オリジナル)  3": {
-        "title": "百合乱暴される淫魔 (オリジナル) 3",
-        "circle": "白玉もち",
-        "author": "",
-    },
-    "(オリジナル)  3": {
-        "title": "百合乱暴される淫魔 (オリジナル) 3",
-        "circle": "白玉もち",
-        "author": "",
-    },
-    "百合乱暴される淫魔(オリジナル)": {"title": "百合乱暴される淫魔 (オリジナル)", "circle": "白玉もち", "author": ""},
-    "百合乱暴される淫魔02": {"title": "百合乱暴される淫魔 02", "circle": "ハウス栽培もち", "author": ""},
-    "百合乱暴される淫魔": {"title": "百合乱暴される淫魔", "circle": "白玉もち", "author": ""},
-    "えんどれすぱすた": {
-        "title": "ご都合ロッカーでヘルタと××",
-        "circle": "えんどれすぱすた",
-        "author": "元宵",
-    },
-    "ご都合ロッカーでヘルタと××": {
-        "title": "ご都合ロッカーでヘルタと××",
-        "circle": "えんどれすぱすた",
-        "author": "元宵",
-    },
-    "AV女優さやか 人格矯正記録": {"title": "AV女優さやか 人格矯正記録", "circle": "餅犬製作所", "author": "浅貝もっちぬ"},
-    "ドM裡規模女子 C95": {
+    # 括号在末尾 / 格式不规则的少数几本，靠规则拆不准，单独写死。
+    # `[社团 (作者)]` 和 `[社团(作者)]` 现在都能自动拆，所以这里只剩这几本。
+    "ドM裡規模女子が拘束百合えっちで女同士の良さを教え込まれちゃう本": {
         "title": "ドM裡規模女子が拘束百合えっちで女同士の良さを教え込まれちゃう本",
         "circle": "",
         "author": "",
     },
-    "ドM裡規模女子": {
-        "title": "ドM裡規模女子が拘束百合えっちで女同士の良さを教え込まれちゃう本",
-        "circle": "",
-        "author": "",
-    },
-    "cr●ssi●k 配信部屋": {
-        "title": "cr●ssi●k 配信部屋でお泊まりお仕置き百合えっち",
-        "circle": "霜降りまぐろ",
-        "author": "",
-        "source": "白雪巴、健屋花那",
-    },
-    "M竟在我身边": {
-        "title": "M竟在我身边 彼女が隠れドMだった件。",
-        "circle": "ツナ三度",
-        "author": "まぐろシャイニング",
-    },
-    "ドM裡規模女子 C95": {
-        "title": "ドM裡規模女子が拘束百合えっちで女同士の良さを教え込まれちゃう本",
-        "circle": "",
-        "author": "",
-    },
-    "变成活泼又可爱的女孩子": {
-        "title": "变成活泼又可爱的女孩子♀吧",
-        "circle": "あむぁいおかし製作所",
-        "author": "笹ノ間にび",
-        "source": "シルフィール",
-    },
-    "喜欢百合的女孩子": {
+    "喜欢百合的女孩子，玩做什么都行的国王游戏，结果是～～～": {
         "title": "喜欢百合的女孩子，玩做什么都行的国王游戏，结果是～～～",
         "circle": "まぐろシャイニング",
         "author": "",
-        "source": "サーバント×サービス",
     },
 }
 PAGES = os.path.join(ROOT, "site", "pages")
@@ -175,6 +112,12 @@ def parse_folder_name(name: str) -> dict:
             if inner and len(inner.group(1)) > 1:
                 circle = inner.group(1).strip()
                 author = inner.group(2).strip()
+            elif "(" in circle or "（" in circle:
+                # 嵌套括号的兜底：`[社团 (作者(备注))]` 按第一个括号切
+                left, _sep, right = re.split(r"([（(])", circle, maxsplit=1)
+                if right:
+                    circle = left.strip()
+                    author = right.strip().strip("（）()").strip()
         # 括号组在开头 → 社团；在结尾 → 标题在前、社团在后
         title = (before or after).strip()
         if before and after:
@@ -243,18 +186,96 @@ def source_page_count(name: str) -> int:
     return total
 
 
+def claim_sources(folder_names: list[str]) -> list[str]:
+    """把「靠标题精确匹配就能认领」的源文件夹先占掉，返回被占用的文件夹名列表。
+
+    comic-N 只能认领剩下没人要的源；否则 `02`（百合乱暴される淫魔02）会被 comic-10 抢走。
+    """
+    claimed = []
+    for name in folder_names:
+        title_slug = slugify(parse_folder_name(name)["title"])
+        if title_slug and title_slug not in RENAMED and title_slug != "m-m":
+            claimed.append(name)
+    return claimed
+
+
+# slug → 源文件夹（文件夹名的开头，够唯一即可）。
+# 早期导入时 slug 是按位次瞎兜底出来的（`comic-N`），跟书名根本对不上；
+# 这张表是用「首页 dhash 比对」逐本认出来的，全部 distance 0~1，可以直接查。
+SLUG_SOURCES = {
+    "02": "[ハウス栽培もち (白玉もち)] 百合乱暴される淫魔02",
+    "3": "[白玉もち(白玉もち)]百合乱暴される淫魔(オリジナル) -3",
+    "av": "[餅犬製作所 (浅貝もっちぬ)] AV女優さやか 人格矯正記録",
+    "m": "M竟在我身边 [ツナ三度 (まぐろシャイニング)]",
+    "game-girls": "[xyomouse(雁)] 下空少女 GAME Girls",
+    "tempt-throb": "[台北人(虫ハラ)]Tempt & Throb",
+    "cr-ssi-k": "[霜降りまぐろ] cr●ssi●k 配信部屋でお泊まりお仕置き百合えっち",
+    "comic-1": "(Comic1☆24)[えんどれすぱすた(元宵)]ご都合ロッカーでヘルタと××",
+    "comic-4": "[xyomouse(雁)] 下空少女 〜二人の戯れ〜",
+    "comic-5": "[xyomouse(雁)] 下空少女 クトゥルフの深淵",
+    "comic-9": "[きらいなのみもの (泣きえくぼ)] よいこのおなにー",
+    "comic-10": "[白玉もち(白玉もち)]百合乱暴される淫魔(オリジナル)-2",
+    "comic-13": "[小柴胡] 误入奇怪的兼职",
+    "comic-14": "[彩虹サンデー (Chipcat)] 櫥窗少女",
+    "comic-15": "[彩虹サンデー (Chipcat)] 白花与蚕",
+    "comic-16": "[慈堂莉桜奈] シスターコネクタ",
+    "comic-17": "[放課後青春騎士(プラム)]天才×アライグマ×オオカミ",
+    "comic-18": "[猫の抹茶パフェ (ちょうせつ)] 美味的女僕小祥接受了這份工作",
+    "comic-19": "[白玉もち(白玉もち)]百合乱暴される淫魔(オリジナル)-1",
+    "comic-20": "[白玉もち(白玉もち)]百合乱暴される淫魔(オリジナル) -3",
+    "comic-21": "[蜂蜜庭園 (柊ハニカ)] ヴィーニャちゃん逃げられない!",
+    "comic-22": "[蜂蜜庭園 (柊ハニカ)] 電流マッサージなんかでイくわけないじゃないですか",
+    "comic-23": "[関谷あさみ] ラフスケッチ",
+    "comic-24": "[雨糸] 兔耳猫尾夹心论",
+    # 首页撞图，按第 2、3 页比对才认出来（distance 0）
+    "comic-26": "[餅犬製作所 (浅貝もっちぬ)] アクメ姫とオタク君の毒林檎",
+    "comic-27": "[餅犬製作所 (浅貝もっちぬ)] 玩具少女 無限絶頂に哭く",
+    "comic-28": "[餅犬製作所 (淺貝もっちぬ)] 不感少女がおじさんに負けた日",
+    "comic-30": "变成活泼又可爱的女孩子♀吧 [あむぁいおかし製作所",
+    "comic-31": "喜欢百合的女孩子，玩做什么都行的国王游戏，结果是～～～ [まぐろシャイニング]",
+    # 标题 slugify 后是 "m"，会和 `M竟在我身边…` 撞，单独给一个稳定 slug
+    "comic-dm": "ドM裡規模女子が拘束百合えっちで女同士の良さを教え込まれちゃう本",
+}
+# `ドM裡規模女子…` 的标题 slugify 后也是 `m`，会和 `M竟在我身边…` 撞；
+# 它没进 SLUG_SOURCES，交给下面的排序兜底。
+SLUG_SKIP = {"ドM裡規模女子が拘束百合えっちで女同士の良さを教え込まれちゃう本"}
+
+
+def folder_by_prefix(prefix: str, folder_names: list[str]) -> str | None:
+    for name in folder_names:
+        if name.startswith(prefix):
+            return name
+    return None
+
+
+def slug_for_folder(folder_name: str, folder_names: list[str]) -> str | None:
+    """这个源文件夹已经对应哪个 slug（按 SLUG_SOURCES 反查）。
+
+    导入时必须以它为准，否则同一个文件夹会被压成新目录，越导越多。
+    """
+    for slug, prefix in SLUG_SOURCES.items():
+        if folder_by_prefix(prefix, folder_names) == folder_name:
+            return slug
+    return None
+
+
 def parse_by_slug(
     slug: str, folder_names: list[str], guess: bool = False, pages: int | None = None
 ) -> dict:
     """压缩目录名（slug）可能和文件夹名不同，这里反查最接近的那个文件夹名。
 
     查找顺序：
+      0. SLUG_SOURCES 里显式写死的（早期 slug 是瞎兜底出来的，只能查表）
       1. slug 与某个文件夹解析出的标题完全一致（有 ASCII 的书名都能走到这一步）
       2. `标题-序号` 形式；书名本身以数字结尾（`楓と鈴2` → `2`）时用页数裁掉这种误判
-      3. comic-N：N 既是文件夹排序位次、页数也能对上时才认
-      4. 剩下「整段没有 ASCII」的书名按页数认领，最后才瞎猜
-    pages 是压缩目录里实际有多少页，传进来才能做第 2、3、4 步的页数校验。
+      3. 剩下「整段没有 ASCII」的书名按页数认领，最后才瞎猜
+    pages 是压缩目录里实际有多少页，传进来才能做第 2、3 步的页数校验。
     """
+    if slug in SLUG_SOURCES:
+        name = folder_by_prefix(SLUG_SOURCES[slug], folder_names)
+        if name:
+            return parse_folder_name(name)
+
     for name in folder_names:
         guess_title = slugify(parse_folder_name(name)["title"])
         if guess_title == slug and slug not in RENAMED and slug != "m-m":
@@ -280,6 +301,9 @@ def parse_by_slug(
             continue
         if not slug[len(guess_title) + 1 :].isdigit():
             continue
+        if pages is not None and info["pages"] != pages:
+            # 页数对不上：slug 里的数字只是书名自带的（`百合乱暴される淫魔02` 之类）
+            continue
         numbered.append(info)
 
     if numbered:
@@ -290,12 +314,22 @@ def parse_by_slug(
             return matching[0]
 
     if slug.startswith("comic-") and slug.rsplit("-", 1)[1].isdigit():
-        position = int(slug.rsplit("-", 1)[1])
-        if 1 <= position <= len(folder_names):
-            name = folder_names[position - 1]
+        # 走到这里说明 SLUG_SOURCES 没收录（新出现的目录）：按页数从「没有 ASCII 标题」
+        # 的书里认一本没人要的。
+        plain = []
+        for name in folder_names:
             info = parse_folder_name(name)
-            if not slugify(info["title"]) and (pages is None or source_page_count(name) == pages):
-                return info
+            if slugify(info["title"]) or name in SLUG_SKIP:
+                continue
+            info = dict(info)
+            info["name"] = name
+            info["pages"] = source_page_count(name)
+            plain.append(info)
+        if pages is not None:
+            claimed = claim_sources(folder_names)
+            candidates = [info for info in plain if info["pages"] == pages and info["name"] not in claimed]
+            if candidates:
+                return candidates[0]
 
     if guess:
         candidates = []
@@ -438,7 +472,9 @@ def sync_tags() -> int:
     # 「这个字段不想要了」，回到默认值——否则表格里清空标签/评分永远不生效。
     # 书名和社团只允许 tags.json 覆盖，没写就保留 meta 里从文件夹解析出来的值，
     # 免得只填了标签就把书名清空。
-    override_only = ("title", "circle")
+    # 书名、社团、作者由文件夹名解析出来，只有 tags.json 里明确写了才覆盖；
+    # 其余（tags / rating / note）没写就回默认值，否则表格里清空永远不生效。
+    override_only = ("title", "circle", "author")
     for slug, book in known.items():
         values = manual.get(slug) or {}
         if not isinstance(values, dict):
@@ -454,6 +490,9 @@ def sync_tags() -> int:
                     fresh = 0 if value == 0 else round(value, 1)
                 else:
                     fresh = values[field]
+                # 写了空字符串等于「没写」：从文件夹名解析出来的值得保留
+                if field in override_only and not str(fresh).strip():
+                    continue
             elif field in override_only:
                 continue
             else:
@@ -481,6 +520,13 @@ def sync_tags() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--force", action="store_true", help="已有图片也重新压缩")
+    ap.add_argument(
+        "--only",
+        action="append",
+        default=[],
+        metavar="SLUG",
+        help="只重压指定的书（可重复）；换图后页数没变也能强制重压",
+    )
     ap.add_argument("--rebuild-meta", action="store_true", help="按压缩好的目录重建 meta.json")
     ap.add_argument("--sync-tags", action="store_true", help="把 site/tags.json 里人工填的标签/作者/评分合并进 meta.json")
     ap.add_argument("--dry-run", action="store_true")
@@ -508,7 +554,7 @@ def main() -> int:
 
     for index, (folder_name, folder, files) in enumerate(books, start=1):
         info = parse_folder_name(folder_name)
-        slug = slugify(info["title"])
+        slug = slug_for_folder(folder_name, [b[0] for b in books]) or slugify(info["title"])
         if not slug:
             # 中文/日文整段没有 ASCII：用 comic-序号，序号固定跟着文件夹排序走
             slug = f"comic-{index}"
@@ -520,7 +566,10 @@ def main() -> int:
         if os.path.isdir(target_dir):
             existing = len([n for n in os.listdir(target_dir) if n.endswith(".webp")])
 
-        skippable = (not args.force) and existing == len(files) and existing > 0
+        if args.only and slug not in args.only:
+            continue
+        force_this = args.force or slug in args.only
+        skippable = (not force_this) and existing == len(files) and existing > 0
         if skippable:
             size = sum(os.path.getsize(os.path.join(target_dir, n)) for n in os.listdir(target_dir) if n.endswith(".webp"))
             pages = existing
@@ -575,6 +624,8 @@ def main() -> int:
     meta["books"] = list(known.values())
     save_meta(meta)
 
+    total_pages = sum(int(b.get("pages") or 0) for b in meta["books"])
+    total_bytes = sum(float(b.get("sizeMB") or 0) for b in meta["books"]) * 1024 * 1024
     print(
         f"\n完成：{len(meta['books'])} 本 / {total_pages} 页 / "
         f"{total_bytes / 1024 / 1024:.1f} MB，用时 {time.time() - started:.0f}s"

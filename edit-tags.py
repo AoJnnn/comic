@@ -167,6 +167,25 @@ def save_books(payload):
     return {"books": len(rows)}
 
 
+def sync_tags_now():
+    """只跑合并这一步：把 tags.json 写进 meta.json，页面刷新就能看到。"""
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-u", "import-comics.py", "--sync-tags"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError as error:
+        return False, f"启动失败：{error}"
+    tail = ((proc.stdout or "") + (proc.stderr or "")).strip().splitlines()
+    return proc.returncode == 0, " / ".join(tail[-2:])
+
+
 def run_pipeline():
     with LOG_LOCK:
         LOG.clear()
@@ -220,10 +239,9 @@ PAGE = r"""<!doctype html>
     font: 14px/1.5 var(--sans);
   }
   header {
-    position: sticky; top: 0; z-index: 5; padding: 14px 24px 12px;
+    padding: 14px 24px 12px;
     background: rgba(245, 242, 234, .97); border-bottom: 1px solid var(--line);
-  }
-  h1 { margin: 0 0 4px; font-size: 18px; font-weight: normal; letter-spacing: .04em; }
+  }  h1 { margin: 0 0 4px; font-size: 18px; font-weight: normal; letter-spacing: .04em; }
   .hint { color: var(--muted); font-size: 12px; }
   .bar { display: flex; gap: 10px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
   button {
@@ -235,23 +253,34 @@ PAGE = r"""<!doctype html>
   #status { color: var(--muted); font-size: 12px; }
   #status.ok { color: var(--blue); }
   #status.err { color: var(--red); }
-  main { padding: 0 24px 80px; overflow-x: auto; }
-  #main > table { border-collapse: collapse; width: 100%; min-width: 940px; }
-  th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
-  th {
-    position: sticky; top: var(--bar-h, 116px); z-index: 2;
-    background: var(--paper); color: var(--muted); font-weight: normal; font-size: 12px;
-    box-shadow: inset 0 -1px 0 var(--line);
+  main { padding: 0 24px 80px; }
+  /* 用 div 网格代替 <table>：tbody 里一旦出现 thead/tr 这类标签，HTML 解析器会把行提到表格外面，
+     表头就会跑到第一行上面或下面；div 没有这个问题。 */
+  .grid { min-width: 1000px; }
+  .gr {
+    display: grid;
+    grid-template-columns: 52px minmax(200px, 1.5fr) minmax(130px, 1fr) minmax(120px, 1fr) 64px
+                           minmax(160px, 1.2fr) 70px minmax(120px, 1fr) 132px;
+    gap: 0 10px; align-items: center;
+    padding: 6px 0; border-bottom: 1px solid var(--line);
   }
-  td input {
+  .gr.head {
+    position: sticky; top: 0; z-index: 3;
+    background: var(--paper); color: var(--muted); font-size: 12px;
+    border-top: 1px solid var(--line);
+  }
+  .gr input {
     width: 100%; padding: 5px 7px; border: 1px solid var(--line); background: #fffdf8;
-    color: var(--ink); font: 13px/1.4 var(--sans);
+    color: var(--ink); font: 13px/1.4 var(--sans); box-sizing: border-box;
   }
-  td input:focus { outline: 1px solid var(--blue); outline-offset: -1px; }
-  td.cover-cell input { display: none; }
-  tr.dirty td { background: #fbf3ee; }
+  .gr input:focus { outline: 1px solid var(--blue); outline-offset: -1px; }
+  .gr.dirty { background: #fbf3ee; }
+  .num { color: var(--muted); font-size: 12px; text-align: right; padding-right: 4px; }
+  .cover-cell img {
+    display: block; width: 44px; height: 62px; object-fit: cover;
+    background: #ece7db; border: 1px solid var(--line);
+  }
   .slug { color: var(--muted); font-size: 12px; font-family: Consolas, monospace; white-space: nowrap; }
-  .pages { color: var(--muted); font-size: 12px; white-space: nowrap; }
   #log {
     margin: 10px 0 0; padding: 10px 12px; max-height: 200px; overflow: auto;
     background: #fffdf8; border: 1px solid var(--line); display: none;
@@ -267,13 +296,6 @@ PAGE = r"""<!doctype html>
   #gate button { margin-top: 12px; }
   #main { display: none; }
   #main.show { display: block; }
-  td.num { color: var(--muted); font-size: 12px; text-align: right; padding-right: 4px; }
-  .cover-cell { width: 52px; padding: 4px; }
-  .cover-cell img {
-    display: block; width: 44px; height: 62px; object-fit: cover;
-    background: #ece7db; border: 1px solid var(--line);
-  }
-  th.w-cov { width: 52px; }
 </style>
 </head>
 <body>
@@ -295,28 +317,16 @@ PAGE = r"""<!doctype html>
   <span id="gate-msg" class="hint"></span>
 </section>
 <main id="main">
-  <table>
-    <thead id="head">
-      <tr><th class="w-num">#</th><th>书名</th><th>社团</th><th>作者</th><th class="w-cov">封面</th><th>TAGS</th><th class="w-num">评分</th><th>备注</th><th class="w-pages">slug · 页数</th></tr>
-    </thead>
-    <tbody id="rows"></tbody>
-  </table>
+  <div class="grid" id="grid">
+    <div class="gr head" id="head">
+      <span>#</span><span>书名</span><span>社团</span><span>作者</span><span>封面</span><span>标签（逗号分隔）</span><span>评分</span><span>备注</span><span>slug · 页数</span>
+    </div>
+    <div id="rows"></div>
+  </div>
 </main>
 <script>
 const state = { books: [], original: new Map() };
 const $ = (id) => document.getElementById(id);
-
-// 顶栏是 sticky 的，表头得吸在顶栏下沿；顶栏高度随日志展开变化，所以用变量 + ResizeObserver 量。
-function syncStickyTop() {
-  const bar = document.querySelector('header');
-  if (bar) document.documentElement.style.setProperty('--bar-h', bar.offsetHeight + 'px');
-}
-window.addEventListener('load', syncStickyTop);
-window.addEventListener('resize', syncStickyTop);
-if (window.ResizeObserver) {
-  const bar = document.querySelector('header');
-  if (bar) new ResizeObserver(syncStickyTop).observe(bar);
-}
 
 function status(text, kind) {
   const node = $('status');
@@ -329,36 +339,35 @@ function tagText(value) {
 }
 
 function cells(book, index) {
-  // 行里绝不能出现 <thead>/<tr>：thead 是 script 里的字符串，如果出现在 <tbody> 里会被
-  // HTML 解析器"foster parent"挪到表格前面，页面上就会看到标题行跑到第一行上面。
-  const make = (key, value, cls) => {
+  // 每行是一个 div 网格（不是 <tr>），表头也是同一套 class，列宽对得上，也不会被 HTML 解析器挪位。
+  const make = (key, value) => {
     const input = document.createElement('input');
     input.value = value;
     input.dataset.key = key;
-    if (cls) input.className = cls;
     return input;
   };
-  const tr = document.createElement('tr');
-  tr.dataset.slug = book.slug;
+  const row = document.createElement('div');
+  row.className = 'gr';
+  row.dataset.slug = book.slug;
 
-  const num = document.createElement('td');
+  const num = document.createElement('div');
   num.className = 'num';
   num.textContent = String(index + 1);
-  tr.appendChild(num);
+  row.appendChild(num);
 
-  const title = document.createElement('td');
+  const title = document.createElement('div');
   title.appendChild(make('title', book.title));
-  tr.appendChild(title);
+  row.appendChild(title);
 
-  const circle = document.createElement('td');
+  const circle = document.createElement('div');
   circle.appendChild(make('circle', book.circle));
-  tr.appendChild(circle);
+  row.appendChild(circle);
 
-  const author = document.createElement('td');
+  const author = document.createElement('div');
   author.appendChild(make('author', book.author));
-  tr.appendChild(author);
+  row.appendChild(author);
 
-  const cover = document.createElement('td');
+  const cover = document.createElement('div');
   cover.className = 'cover-cell';
   if (book.cover) {
     const img = document.createElement('img');
@@ -367,43 +376,43 @@ function cells(book, index) {
     img.loading = 'lazy';
     cover.appendChild(img);
   }
-  tr.appendChild(cover);
+  row.appendChild(cover);
 
-  const tags = document.createElement('td');
+  const tags = document.createElement('div');
   tags.appendChild(make('tags', tagText(book.tags)));
-  tr.appendChild(tags);
+  row.appendChild(tags);
 
-  const rating = document.createElement('td');
+  const rating = document.createElement('div');
   rating.appendChild(make('rating', book.rating || ''));
-  tr.appendChild(rating);
+  row.appendChild(rating);
 
-  const note = document.createElement('td');
+  const note = document.createElement('div');
   note.appendChild(make('note', book.note || ''));
-  tr.appendChild(note);
+  row.appendChild(note);
 
-  const slug = document.createElement('td');
+  const slug = document.createElement('div');
   slug.className = 'slug';
   slug.textContent = book.slug + ' · ' + book.pages + ' 页';
   slug.title = '#/read/' + book.slug;
-  tr.appendChild(slug);
+  row.appendChild(slug);
 
-  tr.addEventListener('input', () => {
+  row.addEventListener('input', () => {
     const before = state.original.get(book.slug);
-    const now = readRow(tr);
+    const now = readRow(row);
     const dirty = ['title', 'circle', 'author', 'tags', 'rating', 'note'].some((key) => String(before[key]) !== String(now[key]));
-    tr.classList.toggle('dirty', dirty);
-    const dirtyCount = document.querySelectorAll('tr.dirty').length;
+    row.classList.toggle('dirty', dirty);
+    const dirtyCount = document.querySelectorAll('#rows .gr.dirty').length;
     status(dirtyCount ? dirtyCount + ' 条未保存' : '没有改动', dirtyCount ? '' : 'ok');
   });
-  return tr;
+  return row;
 }
 
-function readRow(tr) {
-  const row = { slug: tr.dataset.slug };
-  tr.querySelectorAll('input').forEach((input) => {
-    row[input.dataset.key] = input.value;
+function readRow(row) {
+  const out = { slug: row.dataset.slug };
+  row.querySelectorAll('input').forEach((input) => {
+    out[input.dataset.key] = input.value;
   });
-  return row;
+  return out;
 }
 
 async function load(pass) {
@@ -420,13 +429,6 @@ async function load(pass) {
   state.books = data.books || [];
   state.saltB64 = data.salt;
   state.original = new Map();
-  // 表头在页面 HTML 里写死（不放进 <tbody>），这里只确认一次确实在位。
-  const head = $('head');
-  if (!head.querySelector('th')) {
-    head.innerHTML =
-      '<tr><th class="w-num">#</th><th>书名</th><th>社团</th><th>作者</th><th class="w-cov">封面</th>' +
-      '<th>标签（逗号分隔）</th><th class="w-num">评分</th><th>备注</th><th class="w-pages">slug · 页数</th></tr>';
-  }
   const body = $('rows');
   body.innerHTML = '';
   state.books.forEach((book, index) => {
@@ -441,7 +443,7 @@ async function load(pass) {
 }
 
 function collect() {
-  return [...document.querySelectorAll('#rows tr')].map(readRow);
+  return [...document.querySelectorAll('#rows .gr')].map(readRow);
 }
 
 async function save() {
@@ -456,7 +458,7 @@ async function save() {
     status('保存失败：' + (data.error || res.status), 'err');
     return;
   }
-  status('已写入 site/tags.json（' + data.books + ' 本）', 'ok');
+  status('已写入 site/tags.json（' + data.books + ' 本）· ' + (data.synced ? '已合并进 meta.json' : '合并失败：' + (data.sync || '')), data.synced ? 'ok' : 'err');
   await load(state.pass);
 }
 
@@ -469,7 +471,6 @@ async function sync() {
     const res = await fetch('/api/sync', { method: 'POST', headers: { 'X-Shelf-Pass': state.pass, 'X-Shelf-Salt': saltBase } });
     const data = await res.json();
     $('log').textContent = (data.log || []).join('\n');
-    syncStickyTop();
     status(data.ok ? '同步完成' : '同步失败，看下面的日志', data.ok ? 'ok' : 'err');
   } catch (error) {
     status('同步失败：' + error.message, 'err');
@@ -587,6 +588,9 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, OSError) as error:
                 self._send(500, json.dumps({"error": str(error)}, ensure_ascii=False))
                 return
+            synced, sync_tail = sync_tags_now()
+            result["synced"] = synced
+            result["sync"] = sync_tail
             self._send(200, json.dumps(result, ensure_ascii=False))
         elif self.path.startswith("/api/sync"):
             done = run_pipeline()

@@ -23,7 +23,10 @@ for slug in slugs:
         print(f"[旧目录] {slug} → {ic.RENAMED[slug]}")
         continue
     pages = len([n for n in os.listdir(os.path.join(pages_dir, slug)) if n.endswith(".webp")])
-    info = ic.parse_by_slug(slug, folder_names, guess=slug in ic.GENERIC_SLUGS)
+    info = ic.parse_by_slug(slug, folder_names, guess=slug in ic.GENERIC_SLUGS, pages=pages)
+    side = [n for n in os.listdir(os.path.join(pages_dir, slug)) if n.endswith(".webp")]
+    if not side:
+        print(f"[空目录] {slug}")
     titles.setdefault(info["title"], []).append(slug)
     print(f"{slug:16s} {pages:4d} 页  {info['title'][:36]:38s} {info['circle'][:14]}")
 
